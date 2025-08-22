@@ -7,7 +7,7 @@ from pathlib import Path
 from mbp.feature_extraction.open_face import OpenFaceFeatureExtractor
 from mbp.feature_extraction.open_smile import OpenSmileFeatureExtractor
 
-from sit_kit.data.data_objects import SIT_PARTS, SITVersion
+from sit_kit.data.types import SIT_PARTS, SITVersion
 from sit_kit.data.loader import DatasetLoader
 from sit_kit.data.datasets import initialize_active_datasets
 
@@ -37,7 +37,7 @@ def extract_features_for_participant(participant_videos: pd.DataFrame,
                                      dataset_version: type[SITVersion]
                                      ) -> pd.DataFrame:
     all_features = []
-    for ind, row in participant_videos:  # todo index needed???
+    for ind, row in participant_videos:
         parts = SIT_PARTS[dataset_version][row['clip']]
 
         # Extracting features only from parts, where participant speaks

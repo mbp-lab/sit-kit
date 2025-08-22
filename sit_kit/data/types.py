@@ -1,11 +1,5 @@
-import re
-import pandas as pd
-
 from enum import Enum
-from dataclasses import dataclass, field
-from pathlib import Path
 from collections import namedtuple
-from typing import Callable, List, Pattern, Dict, Optional
 
 
 class SITVersion(Enum):

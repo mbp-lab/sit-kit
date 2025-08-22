@@ -15,7 +15,7 @@ from mbp.transformers.head_pose import HeadPoseFeatures
 
 from sit_kit.data.datasets import initialize_active_datasets
 from sit_kit.data.loader import SITDatasetConfig, DatasetLoader
-from sit_kit.data.data_objects import SITVersion, SIT_PARTS, SITCondition
+from sit_kit.data.types import SITVersion, SIT_PARTS, SITCondition
 
 logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s',

@@ -8,7 +8,7 @@ from typing import Callable, List, Pattern
 
 from mbp.preprocessing.loader import Loader
 
-from sit_kit.data.data_objects import SITVersion, SIT_PARTS
+from sit_kit.data.types import SITVersion, SIT_PARTS, Part
 
 
 logging.basicConfig(
@@ -32,6 +32,7 @@ class SITDatasetConfig:
 
     blacklist: List[str] = field(default_factory=list)
     video_extensions: List[str] = field(default_factory=list)
+    parts: dict[str, list[Part]] = field(default_factory=dict)
 
     # a regex with named groups 'id' and optional 'clip'; overrideable per-dataset
     id_pattern: Pattern = field(
@@ -42,10 +43,9 @@ class SITDatasetConfig:
         self.processed = self.path / 'processed'
         # fill defaults based on version
         if not self.video_extensions:
-            if self.sit_version == SITVersion.PC_ADULT:
-                self.video_extensions = ['*.mkv']
-            else:
-                self.video_extensions = ['*.webm', '*.mkv']
+            self.video_extensions = ['*.webm', '*.mkv', '*.mp4']
+        if not self.parts and self.sit_version in SIT_PARTS:
+            self.parts = SIT_PARTS[self.sit_version]
 
 
 class DatasetLoader:
@@ -101,7 +101,7 @@ class DatasetLoader:
         return pd.DataFrame(rows)
 
     def _filter_by_relevant_clips(self, df: pd.DataFrame) -> pd.DataFrame:
-        expected = set(SIT_PARTS[self.cfg.sit_version].keys())
+        expected = set(self.cfg.parts.keys())
         actual = set(df['clip'])
         bad = actual - expected
         if bad:
@@ -110,7 +110,7 @@ class DatasetLoader:
 
     def _drop_incomplete_participants(self, df: pd.DataFrame) -> pd.DataFrame:
         to_drop = []
-        expected = set(SIT_PARTS[self.cfg.sit_version].keys())
+        expected = set(self.cfg.parts.keys())
         for pid, grp in df.groupby('id'):
             missing = expected - set(grp['clip'])
             if missing:
