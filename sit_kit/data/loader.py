@@ -9,13 +9,7 @@ from typing import Callable, List, Pattern
 from mbp.preprocessing.loader import Loader
 
 from sit_kit.data.types import SITVersion, SIT_PARTS, Part
-
-
-logging.basicConfig(
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    datefmt='%d-%b-%y %H:%M:%S',
-    level=logging.NOTSET
-)
+from sit_kit.utils.logging import CtxAdapter
 
 
 @dataclass
@@ -53,15 +47,23 @@ class DatasetLoader:
             self,
             cfg: SITDatasetConfig,
             load_raw: bool = False,
-            only_labeled: bool = True
+            only_labeled: bool = True,
+            logger: logging.Logger | None = None
     ):
         self.cfg = cfg
+        self.logger = logger
+        self._log = CtxAdapter(logger, {"dataset": getattr(cfg, "name",
+                                                           cfg.path.name)}) if logger else None
         self.source_dir = cfg.raw if load_raw else cfg.corrected
+
         if not self.source_dir.is_dir():
             raise NotADirectoryError(f"{self.source_dir} not found")
+
         file_loader = Loader(self.source_dir, cfg.video_extensions)
         self.files = file_loader.load()
-        logging.info(f"[{cfg.name}] found {len(self.files)} files...")
+        if self._log:
+            self._log.info(
+                f"discovered {len(self.files)} files in {self.source_dir}")
 
         self.labels = cfg.label_fn()
         if 'id' not in self.labels.columns:
@@ -71,9 +73,11 @@ class DatasetLoader:
     def load(self) -> pd.DataFrame:
         df = self._parse_file_records()
         if df.empty:
-            logging.warning(f"[{self.cfg.name}] no files parsed at all.")
+            if self._log:
+                self._log.warning("no files parsed (regex mismatch or empty dir)")
             return df
 
+        before = len(df)
         df = (
             df
             .pipe(self._filter_by_relevant_clips)
@@ -82,8 +86,9 @@ class DatasetLoader:
             .pipe(self._warn_and_filter_unlabeled)
         )
 
-        logging.info(
-            f"[{self.cfg.name}] final dataset: {df['id'].nunique()} participants")
+        if self._log:
+            n_ids = df["id"].nunique() if not df.empty and "id" in df.columns else 0
+            self._log.info(f"final dataset: {n_ids} participants, {len(df)}/{before} files retained")
         return df
 
     def _parse_file_records(self) -> pd.DataFrame:
@@ -91,21 +96,22 @@ class DatasetLoader:
         for f in self.files:
             m = self.cfg.id_pattern.match(f.stem)
             if not m:
-                logging.warning(f"Could not parse id/clip from {f.stem}, skip")
+                if self._log: self._log.warning(
+                    f"could not parse id/clip from '{f.name}', skip")
                 continue
             rows.append({
                 'id':   m.group('id').strip(),
                 'clip': m.group('clip'),
                 'path': f
             })
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows, columns=["id", "clip", "path"])
 
     def _filter_by_relevant_clips(self, df: pd.DataFrame) -> pd.DataFrame:
         expected = set(self.cfg.parts.keys())
         actual = set(df['clip'])
         bad = actual - expected
-        if bad:
-            logging.warning(f"[{self.cfg.name}] dropping files with clips: {bad}")
+        if bad and self._log:
+            self._log.warning(f"dropping files with unexpected clips: {sorted(bad)}")
         return df[df['clip'].isin(expected)]
 
     def _drop_incomplete_participants(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -114,21 +120,24 @@ class DatasetLoader:
         for pid, grp in df.groupby('id'):
             missing = expected - set(grp['clip'])
             if missing:
-                logging.warning(f"[{self.cfg.name}] id={pid} missing parts {missing}, skipping")
+                if self._log:
+                    self._log.warning(f"id={pid} missing parts {sorted(missing)} → drop participant")
                 to_drop.append(pid)
         return df[~df['id'].isin(to_drop)]
 
     def _drop_blacklisted(self, df: pd.DataFrame) -> pd.DataFrame:
         if not self.cfg.blacklist:
             return df
+        if self._log: self._log.info(
+            f"apply blacklist ({len(self.cfg.blacklist)} ids)")
         return df[~df['id'].isin(self.cfg.blacklist)]
 
     def _warn_and_filter_unlabeled(self, df: pd.DataFrame) -> pd.DataFrame:
         file_ids  = set(df['id'])
         label_ids = set(self.labels['id'])
         unlabeled = sorted(file_ids - label_ids)
-        if unlabeled:
-            logging.warning(f"[{self.cfg.name}] Files with no labels for IDs: {unlabeled}")
+        if unlabeled and self._log:
+            self._log.warning(f"[{self.cfg.name}] Files with no labels for IDs: {unlabeled}")
         if self.only_labeled:
             df = df[df['id'].isin(label_ids)]
         return df

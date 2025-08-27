@@ -1,3 +1,5 @@
-# /sit_kit/data/datasets.py # remove this file in public repository; add dataset.example.py
+/sit_kit/data/datasets.py
 /experiments
 /.idea
+.DS_Store
+sit_kit/.DS_Store
