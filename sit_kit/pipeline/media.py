@@ -92,7 +92,6 @@ def fps_from_meta(meta: dict) -> tuple[float, str]:
     pref = {"avg_frame_rate": 4, "count_over_duration": 3, "r_frame_rate": 2, "inv_time_base": 1}
     if not candidates:
         return 0.0, "unknown"
-    print(candidates)
     candidates.sort(key=lambda kv: pref.get(kv[0], 0), reverse=True)
     src, fps = candidates[0][0], candidates[0][1]
     return fps, src

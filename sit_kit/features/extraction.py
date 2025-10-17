@@ -1,94 +1,118 @@
 import pandas as pd
-import logging
-
-from tqdm import tqdm
 from pathlib import Path
+from tqdm.auto import tqdm
+import logging
 
 from mbp.feature_extraction.open_face import OpenFaceFeatureExtractor
 from mbp.feature_extraction.open_smile import OpenSmileFeatureExtractor
 
-from sit_kit.data.types import SIT_PARTS, SITVersion
-from sit_kit.data.loader import DatasetLoader
+from sit_kit.pipeline.ledger import Ledger
+from sit_kit.utils.logging import setup_logger
 from sit_kit.data.datasets import initialize_active_datasets
 
-logging.basicConfig(
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    datefmt='%d-%b-%y %H:%M:%S',
-    level=logging.NOTSET
-)
+
+def _safe_concat(frames):
+    frames = [f for f in frames if f is not None and not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def extract_open_face_features(data: pd.DataFrame, output_dir: Path):
-    logging.info(f'Extracting OpenFace features...')
-    output_dir.mkdir(exist_ok=True, parents=True)
-    extractor = OpenFaceFeatureExtractor(output_dir,
-                                         correct_timespan=True,
-                                         aus=True,
-                                         au_static=True,
-                                         pose=True,
-                                         tracked=False,
-                                         gaze=True)
+def _extract_opensmile_for_clip(extractor, row, dataset_cfg, logger):
+    """Run OpenSmile on participant speaking parts of a single clip."""
+    parts = dataset_cfg.parts.get(row["clip"], [])
+    parts = [p for p in parts if p.speaker == "participant"]
+    all_parts = []
 
-    for video_path in tqdm(data['path']):
-        extractor.run(video_path)
-
-def extract_features_for_participant(participant_videos: pd.DataFrame,
-                                     feature_extractor,
-                                     dataset_version: type[SITVersion]
-                                     ) -> pd.DataFrame:
-    all_features = []
-    for ind, row in participant_videos:
-        parts = SIT_PARTS[dataset_version][row['clip']]
-
-        # Extracting features only from parts, where participant speaks
-        parts = [part for part in parts if part.speaker == 'participant']
-        for part in parts:
-            filepath = feature_extractor.run(row['path'],
-                                             start=part.start,
-                                             end=part.end)
-            features = pd.read_csv(filepath)
-            filepath.unlink()
-            features['part'] = part.name
-            features['id'] = row['id']
-            all_features.append(features)
-
-    return pd.concat(all_features).reset_index()
+    for part in parts:
+        try:
+            fpath = extractor.run(row["norm_path"], start=part.start, end=part.end)
+            features = pd.read_csv(fpath)
+            fpath.unlink(missing_ok=True)
+            features["id"] = row["id"]
+            features["part"] = part.name
+            all_parts.append(features)
+        except Exception as e:
+            logger.error(f"OpenSmile error: id={row['id']} clip={row['clip']} part={part.name}: {e}")
+    return _safe_concat(all_parts)
 
 
-def extract_features(data, output_dir, dataset_version: type[SITVersion]):
-    feature_extractor = OpenSmileFeatureExtractor(output_dir)
+def extract_features_for_dataset(dataset_cfg, logger: logging.Logger):
+    """
+    Extract OpenFace and OpenSmile features for all validated clips in a dataset.
+    """
+    processed = dataset_cfg.processed
+    index_path = processed / f"index_normalized_{dataset_cfg.name}.parquet"
 
-    for participant_id in tqdm(data['id'].unique()):
-        output_filepath = output_dir / f'{participant_id}.csv'
-        if output_filepath.is_file():
+    if not index_path.exists():
+        logger.warning(f"[{dataset_cfg.name}] No normalized index found at {index_path}")
+        return
+
+    df = pd.read_parquet(index_path)
+    if df.empty:
+        logger.warning(f"[{dataset_cfg.name}] Empty index, skipping.")
+        return
+
+    ledger = Ledger(processed / "ledger.sqlite")
+
+    # -------------------- OpenFace --------------------
+    openface_out = processed / "features" / "openface"
+    openface_out.mkdir(parents=True, exist_ok=True)
+    openface_extractor = OpenFaceFeatureExtractor(
+        openface_out,
+        correct_timespan=True,
+        aus=True,
+        au_static=True,
+        pose=True,
+        tracked=False,
+        gaze=True
+    )
+
+    logger.info(f"[{dataset_cfg.name}] Extracting OpenFace features...")
+    for r in tqdm(df.itertuples(), total=len(df), desc=f"{dataset_cfg.name} | OpenFace"):
+        row_key = dict(dataset=dataset_cfg.name, id=r.id, clip=r.clip,
+                       stage="extract", tool="openface", version="v1", input_hash="N/A")
+        cached = ledger.get(**row_key)
+        if cached and Path(cached[1]).exists():
             continue
         try:
-            participant_videos = (data[data['id'] == participant_id]
-                                  .sort_values(by='path')
-                                  .iterrows())
-            features = extract_features_for_participant(participant_videos,
-                                                        feature_extractor,
-                                                        dataset_version)
-            features.to_csv(output_filepath, index=False)
+            openface_extractor.run(Path(r.norm_path))
+            ledger.upsert(**row_key, status="done", artifact=str(openface_out))
         except Exception as e:
-            logging.error(f'Error processing video: {participant_id}')
-            logging.error(f'Error message: {e}')
+            logger.error(f"OpenFace error {r.id}_{r.clip}: {e}")
 
-def extract_open_smile_features(data: pd.DataFrame,
-                                output_dir: Path,
-                                dataset_version: type[SITVersion]):
-    logging.info(f'Extracting OpenSmile features...')
-    output_dir.mkdir(exist_ok=True, parents=True)
-    extract_features(data, output_dir, dataset_version)
+    # -------------------- OpenSmile --------------------
+    opensmile_out = processed / "features" / "opensmile"
+    opensmile_out.mkdir(parents=True, exist_ok=True)
+    opensmile_extractor = OpenSmileFeatureExtractor(opensmile_out)
+
+    logger.info(f"[{dataset_cfg.name}] Extracting OpenSmile features...")
+    for pid in tqdm(df["id"].unique(), desc=f"{dataset_cfg.name} | OpenSmile"):
+        out_csv = opensmile_out / f"{pid}.csv"
+        if out_csv.exists():
+            continue
+
+        clips = df[df["id"] == pid]
+        frames = []
+        for _, row in clips.iterrows():
+            frames.append(_extract_opensmile_for_clip(opensmile_extractor, row, dataset_cfg, logger))
+
+        participant_feats = _safe_concat(frames)
+        if not participant_feats.empty:
+            participant_feats.to_csv(out_csv, index=False)
+
+    logger.info(f"[{dataset_cfg.name}] Feature extraction done.")
 
 
-if __name__ == '__main__':
-    for dataset in initialize_active_datasets().values():
-        logging.info(f'Extracting features for: {dataset.name}...')
-        loader = DatasetLoader(dataset)
-        data = loader.load()
-        extract_open_face_features(data,
-                                   dataset.processed / 'open_face_features')
-        extract_open_smile_features(data,
-                                    dataset.processed / 'open_smile_features',
-                                    dataset.sit_version)
+def main():
+    logger = setup_logger("sitkit.features", Path("logs/features.log"))
+    active_datasets = initialize_active_datasets()
+
+    logger.info(f"Starting feature extraction for {len(active_datasets)} dataset(s)...")
+
+    for cfg in active_datasets.values():
+        extract_features_for_dataset(cfg, logger)
+
+    logger.info("✅ All datasets processed.")
+
+
+if __name__ == "__main__":
+    main()
