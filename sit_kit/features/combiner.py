@@ -7,7 +7,7 @@ class AudioVisualCombiner:
         logger = ctx.get("logger")
         vis = ctx.get("openface_features", pd.DataFrame())
         aud = ctx.get("opensmile_features", pd.DataFrame())
-        labels = cfg.label_fn.copy()
+        labels = cfg.label_fn()
 
         merged = pd.merge(labels, vis, on="id", how="inner")
         merged = pd.merge(merged, aud, on="id", how="left")
