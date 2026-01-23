@@ -1,33 +1,23 @@
 import pandas as pd
 
 from tqdm.auto import tqdm
+from sit_kit.features.context_keys import ContextKeys
 from sit_kit.features.helpers import get_feature_artifacts
 
 class OpenSmileLoader:
     def run(self, ctx):
         cfg = ctx["dataset"]
-        logger = ctx.get("logger")
         ledger_path = cfg.processed / "ledger.sqlite"
-
-        df = get_feature_artifacts(ledger_path, cfg.name, tool_name="opensmile")
-        if logger:
-            logger.info(f"[{cfg.name}] Loaded {len(df)} OpenSmile entries.")
-        ctx["opensmile_files"] = df
-        return ctx
-
-
-class OpenSmileFunctionals:
-    """Aggregate per-participant acoustic features (mean/std)."""
-    def run(self, ctx):
-        logger = ctx.get("logger")
-        files = ctx["opensmile_files"]
-        all_feats = []
-        for _, row in tqdm(files.iterrows(), total=len(files), desc=f"{ctx["dataset"].name} | OpenSmile func"):
+        all_feats = pd.DataFrame()
+        files_df = get_feature_artifacts(ledger_path, cfg.name, tool_name="opensmile")
+        for _, row in tqdm(files_df.iterrows(), total=len(files_df), desc=f"{cfg.name} | OpenSmile"):
             df = pd.read_csv(row["artifact"])
-            f = {f"{c}_mean": df[c].mean(skipna=True) for c in df.columns if c not in ("id", "part")}
-            f["id"] = row["id"]
-            all_feats.append(f)
-        ctx["opensmile_features"] = pd.DataFrame(all_feats)
-        if logger:
-            logger.info(f"Computed OpenSmile functionals for {len(all_feats)} participants.")
+            f = {'id': row["id"]}
+            for _, feature in df.iterrows():
+                for column in feature.drop(['id', 'part']).index:
+                    f[f"audio_{column}_{feature['part']}"] = feature[column]  # todo move modality names to config file
+            all_feats = pd.concat([all_feats, pd.DataFrame([f])], ignore_index=True)
+        ctx['logger'].info(f"[{cfg.name}] Loaded {len(all_feats)} OpenSmile entries.")
+        ctx[ContextKeys.OPENSMILE_FEATURES] = all_feats
         return ctx
+

@@ -235,7 +235,7 @@ class OpenFaceFeatureTransformer(BaseEstimator, TransformerMixin):
         return new_data
 
 
-class AudioVisualFeatureCombiner:
+class AudioVisualFeatureCombiner: # todo delete
     def __init__(self, visual_features, audio_feature_files,
                  labels, output_filepath):
         self._visual_features = visual_features

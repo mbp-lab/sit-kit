@@ -3,3 +3,8 @@
 /.idea
 .DS_Store
 sit_kit/.DS_Store
+__pycache__/
+.coverage
+poetry.lock
+logs/
+CODE_REVIEW.md

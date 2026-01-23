@@ -57,10 +57,10 @@ def fps_from_meta(meta: dict) -> tuple[float, str]:
 
     # 1) avg_frame_rate (on stream!)
     afr = _safe_ratio(v.get("avg_frame_rate", "0/0"))
-    if 0.1 < afr < 300:
+    if 1 < afr < 60:
         candidates.append(("avg_frame_rate", afr))
 
-    # 2) nb_frames / duration
+    # 2) nb_frames / duration (most reliable when metadata is missing)
     nb = v.get("nb_read_frames") or v.get("nb_frames")
     dur = v.get("duration")
     if dur is None:
@@ -77,19 +77,11 @@ def fps_from_meta(meta: dict) -> tuple[float, str]:
 
     # 3) r_frame_rate (can be silly like 1000/1; filter)
     rfr = _safe_ratio(v.get("r_frame_rate", "0/0"))
-    if 0.1 < rfr < 300:
+    if 1 < rfr < 60:
         candidates.append(("r_frame_rate", rfr))
 
-    # 4) 1 / time_base
-    tb = v.get("time_base")
-    if tb:
-        inv_tb = _safe_ratio(tb)
-        inv_tb = 1.0 / inv_tb if inv_tb > 0 else 0.0
-        if 0.1 < inv_tb < 300:
-            candidates.append(("inv_time_base", inv_tb))
-
     # Choose best by preference order above
-    pref = {"avg_frame_rate": 4, "count_over_duration": 3, "r_frame_rate": 2, "inv_time_base": 1}
+    pref = {"avg_frame_rate": 4, "count_over_duration": 3, "r_frame_rate": 2}
     if not candidates:
         return 0.0, "unknown"
     candidates.sort(key=lambda kv: pref.get(kv[0], 0), reverse=True)
@@ -97,10 +89,6 @@ def fps_from_meta(meta: dict) -> tuple[float, str]:
     return fps, src
 
 def needs_normalize(meta: dict) -> bool:
-    """
-    Your existing logic + make sure we enforce MKV/H.264/yuv420p and not-obviously-VFR.
-    Keep it simple here; the main change is FPS detection above.
-    """
     v = _first_video_stream(meta)
     fmt = (meta.get("format", {}).get("format_name") or "").lower()
     pix = (v.get("pix_fmt") or "").lower()
@@ -119,10 +107,19 @@ def needs_normalize(meta: dict) -> bool:
     if afr == 0 or rfr == 0:
         return True
 
+    dur = v.get("duration") or meta.get("format", {}).get("duration")
+    if dur is None:
+        return True
+        
     # If rates disagree wildly (likely VFR), normalize
-    if abs(afr - rfr) > 0.5:
+    if abs(afr - rfr) > 0.3:
+        return True
+
+    def close_to_target(x: float) -> bool:
+        return abs(x - 30) <= 0.1
+
+    if not (close_to_target(rfr) or close_to_target(afr)):
         return True
 
     # Accept as canonical
     return False
-

@@ -7,6 +7,7 @@ from mbp.feature_extraction.open_face import OpenFaceFeatureExtractor
 from mbp.feature_extraction.open_smile import OpenSmileFeatureExtractor
 
 from sit_kit.pipeline.ledger import Ledger
+from sit_kit.pipeline.normalize import normalized_index_path
 from sit_kit.utils.logging import setup_logger
 from sit_kit.data.datasets import initialize_active_datasets
 
@@ -41,7 +42,7 @@ def extract_features_for_dataset(dataset_cfg, logger: logging.Logger):
     Each extracted artifact is logged into the ledger.
     """
     processed = dataset_cfg.processed
-    index_path = processed / f"index_normalized_{dataset_cfg.name}.parquet"
+    index_path = normalized_index_path(dataset_cfg)
 
     if not index_path.exists():
         logger.warning(f"[{dataset_cfg.name}] No normalized index found at {index_path}")

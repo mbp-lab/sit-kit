@@ -25,6 +25,7 @@ class SITDatasetConfig:
     label_fn: Callable[[], pd.DataFrame]
 
     blacklist: List[str] = field(default_factory=list)
+    force_normalize: List[tuple[str, str]] = field(default_factory=list)  # List of (id, clip) tuples to force normalize even if FPS unknown
     video_extensions: List[str] = field(default_factory=list)
     parts: dict[str, list[Part]] = field(default_factory=dict)
 

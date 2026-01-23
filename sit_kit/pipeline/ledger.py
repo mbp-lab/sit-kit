@@ -72,3 +72,9 @@ class Ledger:
                 (row["dataset"], row["id"], row["clip"], row["stage"], row["tool"], row["version"], row["input_hash"]),
             )
             return cur.fetchone()  # -> (status, artifact) | None
+
+    def query(self, sql: str, params: tuple = ()):
+        """Return list of rows (tuples) from SELECT queries."""
+        with sqlite3.connect(self.path) as con:
+            cur = con.execute(sql, params)
+            return cur.fetchall()
