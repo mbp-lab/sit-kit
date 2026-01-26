@@ -11,8 +11,6 @@ from mbp.preprocessing.loader import Loader
 from mbp.transformers.eye_gaze import EyeGazeFeatures, AversionExtractor
 from mbp.transformers.head_pose import HeadPoseFeatures
 
-# from mbp.data_objects.sit import SITDataset, SITVersion, SITCondition, SIT_PARTS
-
 from sit_kit.data.datasets import initialize_active_datasets
 from sit_kit.data.loader import SITDatasetConfig, DatasetLoader
 from sit_kit.data.types import SITVersion, SIT_PARTS, SITCondition
@@ -235,90 +233,90 @@ class OpenFaceFeatureTransformer(BaseEstimator, TransformerMixin):
         return new_data
 
 
-class AudioVisualFeatureCombiner: # todo delete
-    def __init__(self, visual_features, audio_feature_files,
-                 labels, output_filepath):
-        self._visual_features = visual_features
-        self._audio_feature_files = audio_feature_files
-        self._labels = labels
-        self._output_filepath = output_filepath
-
-    def _get_audio_features(self):
-        print('Transforming audio features...')
-        all_features = pd.DataFrame()
-        for file in tqdm(self._audio_feature_files):
-            features = pd.read_csv(file)
-            pid_features = {'id': features['id'][0]} #[-6:]}  # todo
-            # features = features.drop(columns=['file', 'start', 'end', 'id'])
-            features = features.drop(columns=['id'])
-            for j, row in features.iterrows():
-                part = row['part']
-                columns = row.drop(['part']).index
-                for column in columns:
-                    pid_features[f'audio_{column}_{part}'] = row[column]
-            all_features = pd.concat(
-                [all_features, pd.DataFrame([pid_features])])
-        return all_features.reset_index(drop=True)
-
-    def _transform_visual_features(self):
-        print('Transforming visual features...')
-        ids = self._visual_features['id'].unique()
-        parts = self._visual_features['part'].unique()
-        speakers = self._visual_features['speaker'].unique()
-        columns = self._visual_features.drop(columns=['id', 'part', 'speaker']).columns
-        all_features = pd.DataFrame()
-        for pid in tqdm(ids):
-            pid_features = {'id': pid}
-            for part in parts:
-                for speaker in speakers:
-                    for column in columns:
-                        condition = ((self._visual_features['id'] == pid) &
-                                     (self._visual_features['part'] == part) &
-                                     (self._visual_features['speaker'] == speaker))
-                        if column.startswith('AU'):
-                            pid_features[
-                                f'facial_{column}_{part}_{speaker}'
-                            ] = self._visual_features[condition][column].mean()
-                        else:
-                            pid_features[
-                                f'{column}_{part}_{speaker}'
-                            ] = self._visual_features[condition][column].mean()
-            all_features = pd.concat(
-                [all_features, pd.DataFrame([pid_features])])
-        return all_features.reset_index(drop=True)
-
-    def run(self):
-        audio_features = self._get_audio_features()
-        visual_features = self._transform_visual_features()
-        # labels = self._labels[(self._labels[SITCondition.ASD] == 1) |
-        #                       (self._labels[str(SITCondition.HG)] == 1)]
-        features = pd.merge(self._labels[['id', SITCondition.ASD, SITCondition.SAD, SITCondition.HG]],
-                            visual_features, on='id', how='inner')
-        # audio_features['id'] = audio_features['id'].astype('string')
-        features = pd.merge(features, audio_features, on='id', how='inner')
-        print('Saving audiovisual features...')
-        print(set(visual_features['id'].unique()).difference(set(audio_features['id'].unique())))
-        features.to_csv(self._output_filepath, index=False)
-
-
-if __name__ == '__main__':
-    for dataset in initialize_active_datasets().values():
-        openface_features_path = Path(dataset.processed / 'combined_openface_features.csv')
-        if not openface_features_path.is_file():
-            combiner = OpenFaceFeaturePreparator(dataset, openface_features_path)
-            combiner.run()
-
-        data = pd.read_csv(openface_features_path)
-        transformer = OpenFaceFeatureTransformer()
-        visual_features = transformer.fit_transform(data)
-
-        loader = Loader(dataset.processed / 'open_smile_features.csv', ['*.csv'])
-        audio_feature_files = loader.load()
-
-        VERSION = '1'
-        classification_features_path = Path(dataset.processed / f'classification_features_v{VERSION}.csv')
-        feature_combiner = AudioVisualFeatureCombiner(visual_features,
-                                                      audio_feature_files,
-                                                      dataset.label_fn(),
-                                                      classification_features_path)
-        feature_combiner.run()
+# class AudioVisualFeatureCombiner: # todo delete
+#     def __init__(self, visual_features, audio_feature_files,
+#                  labels, output_filepath):
+#         self._visual_features = visual_features
+#         self._audio_feature_files = audio_feature_files
+#         self._labels = labels
+#         self._output_filepath = output_filepath
+#
+#     def _get_audio_features(self):
+#         print('Transforming audio features...')
+#         all_features = pd.DataFrame()
+#         for file in tqdm(self._audio_feature_files):
+#             features = pd.read_csv(file)
+#             pid_features = {'id': features['id'][0]} #[-6:]}  # todo
+#             # features = features.drop(columns=['file', 'start', 'end', 'id'])
+#             features = features.drop(columns=['id'])
+#             for j, row in features.iterrows():
+#                 part = row['part']
+#                 columns = row.drop(['part']).index
+#                 for column in columns:
+#                     pid_features[f'audio_{column}_{part}'] = row[column]
+#             all_features = pd.concat(
+#                 [all_features, pd.DataFrame([pid_features])])
+#         return all_features.reset_index(drop=True)
+#
+#     def _transform_visual_features(self):
+#         print('Transforming visual features...')
+#         ids = self._visual_features['id'].unique()
+#         parts = self._visual_features['part'].unique()
+#         speakers = self._visual_features['speaker'].unique()
+#         columns = self._visual_features.drop(columns=['id', 'part', 'speaker']).columns
+#         all_features = pd.DataFrame()
+#         for pid in tqdm(ids):
+#             pid_features = {'id': pid}
+#             for part in parts:
+#                 for speaker in speakers:
+#                     for column in columns:
+#                         condition = ((self._visual_features['id'] == pid) &
+#                                      (self._visual_features['part'] == part) &
+#                                      (self._visual_features['speaker'] == speaker))
+#                         if column.startswith('AU'):
+#                             pid_features[
+#                                 f'facial_{column}_{part}_{speaker}'
+#                             ] = self._visual_features[condition][column].mean()
+#                         else:
+#                             pid_features[
+#                                 f'{column}_{part}_{speaker}'
+#                             ] = self._visual_features[condition][column].mean()
+#             all_features = pd.concat(
+#                 [all_features, pd.DataFrame([pid_features])])
+#         return all_features.reset_index(drop=True)
+#
+#     def run(self):
+#         audio_features = self._get_audio_features()
+#         visual_features = self._transform_visual_features()
+#         # labels = self._labels[(self._labels[SITCondition.ASD] == 1) |
+#         #                       (self._labels[str(SITCondition.HG)] == 1)]
+#         features = pd.merge(self._labels[['id', SITCondition.ASD, SITCondition.SAD, SITCondition.HG]],
+#                             visual_features, on='id', how='inner')
+#         # audio_features['id'] = audio_features['id'].astype('string')
+#         features = pd.merge(features, audio_features, on='id', how='inner')
+#         print('Saving audiovisual features...')
+#         print(set(visual_features['id'].unique()).difference(set(audio_features['id'].unique())))
+#         features.to_csv(self._output_filepath, index=False)
+#
+#
+# if __name__ == '__main__':
+#     for dataset in initialize_active_datasets().values():
+#         openface_features_path = Path(dataset.processed / 'combined_openface_features.csv')
+#         if not openface_features_path.is_file():
+#             combiner = OpenFaceFeaturePreparator(dataset, openface_features_path)
+#             combiner.run()
+#
+#         data = pd.read_csv(openface_features_path)
+#         transformer = OpenFaceFeatureTransformer()
+#         visual_features = transformer.fit_transform(data)
+#
+#         loader = Loader(dataset.processed / 'open_smile_features.csv', ['*.csv'])
+#         audio_feature_files = loader.load()
+#
+#         VERSION = '1'
+#         classification_features_path = Path(dataset.processed / f'classification_features_v{VERSION}.csv')
+#         feature_combiner = AudioVisualFeatureCombiner(visual_features,
+#                                                       audio_feature_files,
+#                                                       dataset.label_fn(),
+#                                                       classification_features_path)
+#         feature_combiner.run()
