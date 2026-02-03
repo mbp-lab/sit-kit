@@ -8,6 +8,7 @@ class SITVersion(Enum):
     ONLINE_KIDS_1 = 3
     ONLINE_KIDS_2 = 4
     ONLINE_ED = 5
+    ONLINE_ADULT_2_PARTS = 6
 
 
 class SITCondition(Enum):
@@ -43,6 +44,16 @@ SIT_PARTS = {
             Part(name='disgust', speaker='participant', start=6, end=None),
         ],
     },
+    SITVersion.ONLINE_ADULT_2_PARTS: {
+        '1': [
+            Part(name='neutral', speaker='actress', start=None, end=40),
+            Part(name='neutral', speaker='participant', start=40, end=66),
+            Part(name='joy', speaker='actress', start=66, end=97),
+            Part(name='joy', speaker='participant', start=97, end=123),
+            Part(name='disgust', speaker='actress', start=123, end=156),
+            Part(name='disgust', speaker='participant', start=156, end=None),
+        ]
+    },
     SITVersion.PC_ADULT: {
         '2': [
             Part(name='neutral', speaker='actress', start=None, end=40),
@@ -61,7 +72,7 @@ SIT_PARTS = {
             Part(name='joy', speaker='participant', start=94, end=125),
             Part(name='disgust', speaker='actress', start=125, end=158),
             Part(name='disgust', speaker='participant', start=158, end=189),
-            Part(name='outro', speaker='actress', start=189, end=None),
+            # Part(name='outro', speaker='actress', start=189, end=None),
         ]
     },
     SITVersion.ONLINE_KIDS_1: {

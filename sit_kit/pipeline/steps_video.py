@@ -133,9 +133,12 @@ class NormalizeStep:
 
         result = None
         try:
-            result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            result = subprocess.run(cmd,
+                                    check=True,
+                                    capture_output=True,
+                                    text=True)
         except subprocess.CalledProcessError as e:
-            if log: log.error(f"ffmpeg normalize fail: {e.stderr[:200]}")
+            if log: log.error(f"ffmpeg normalize fail: {src} {e.stderr}")
         if result:
             if result.stderr and log:
                 # Log any warnings (but not errors, as check=True would have raised)
