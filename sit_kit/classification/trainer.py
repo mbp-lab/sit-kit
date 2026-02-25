@@ -19,7 +19,7 @@ class Trainer:
     Thin wrapper to do LOO CV with optional scaling and any sklearn-like classifier.
     The classifier MUST implement .fit(), .predict(), .predict_proba().
     """
-    def __init__(self, clf, scale: bool = True):
+    def __init__(self, clf, scale: bool = False):
         self.clf = clf
         self.scale = scale
         self.scaler = StandardScaler() if scale else None

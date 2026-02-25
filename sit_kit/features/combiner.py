@@ -9,7 +9,7 @@ def _expand_visual(visual_df: pd.DataFrame) -> pd.DataFrame:
     cols = [c for c in visual_df.columns if
             c not in ("id", "part", "speaker")]
     out = []
-    for pid in tqdm(ids, desc="Transforming visual features into long one-row-per-participant format"):
+    for pid in tqdm(ids, desc="Transforming visual features into long one-row-per-participant format", total=len(ids)):
         sub = visual_df[visual_df["id"] == pid]
         rec = {"id": pid}
         for _, r in sub.iterrows():

@@ -11,6 +11,9 @@ class OpenSmileLoader:
         all_feats = pd.DataFrame()
         files_df = get_feature_artifacts(ledger_path, cfg.name, tool_name="opensmile")
         for _, row in tqdm(files_df.iterrows(), total=len(files_df), desc=f"{cfg.name} | OpenSmile"):
+            if row["id"] in cfg.blacklist:
+                ctx['logger'].info(f"[{cfg.name}] Skipping {row['id']} because it is in the blacklist.")
+                continue
             df = pd.read_csv(row["artifact"])
             f = {'id': row["id"]}
             for _, feature in df.iterrows():
