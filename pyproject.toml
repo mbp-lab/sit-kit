@@ -11,6 +11,7 @@ dependencies = [
   "pandas>=2.0,<3.0",
   "typer (>=0.17.4,<0.18.0)",
   "pyarrow (>=21.0.0,<22.0.0)",
+  "optuna",
 ]
 
 [tool.poetry.dependencies]
