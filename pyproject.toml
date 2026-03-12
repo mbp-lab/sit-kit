@@ -8,7 +8,10 @@ license = { text = "MIT" }
 authors = [{ name = "William Saakyan", email = "willsaak@gmail.com" }]
 
 dependencies = [
+  "matplotlib>=3.9,<4.0",
+  "numpy>=2.0,<3.0",
   "pandas>=2.0,<3.0",
+  "scipy>=1.14,<2.0",
   "typer (>=0.17.4,<0.18.0)",
   "pyarrow (>=21.0.0,<22.0.0)",
   "optuna",

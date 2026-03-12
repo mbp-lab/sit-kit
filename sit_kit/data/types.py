@@ -17,6 +17,7 @@ class SITCondition(Enum):
     ADHD = 3
     SAD = 4  # Social Anxiety
     HG = 5  # Control group
+    MULT = 6  # Multiclass label: ASD, INT, MIX (ASD + INT), CON (Control group)
 
 Part = namedtuple('Part', ['name', 'speaker', 'start', 'end'])
 

@@ -1,16 +1,18 @@
 import pandas as pd
 from pathlib import Path
 from tqdm.auto import tqdm
-from collections import namedtuple
 
-from mbp.transformers.eye_gaze import EyeGazeFeatures
-from mbp.transformers.head_pose import HeadPoseFeatures
 from sit_kit.feature_engineering import MimicryExtractor
 from sit_kit.features.helpers import get_feature_artifacts
 from sit_kit.features.context_keys import ContextKeys
+from sit_kit.features.signal_utils import (
+    EYE_GAZE_COLUMNS as EYE_GAZE_COLS,
+    HEAD_POSE_COLUMNS as HEAD_COLS,
+    compute_gaze_functionals as _compute_gaze_functionals,
+    compute_head_functionals as _compute_head_functionals,
+    prepare_for_functionals,
+)
 
-EYE_GAZE_COLS = ["gaze_angle_x", "gaze_angle_y"]
-HEAD_COLS = ["pose_Rx", "pose_Ry", "pose_Rz"]
 AU_INTENSITY_COLS = [
     "AU01_r", "AU02_r", "AU04_r", "AU05_r", "AU06_r", "AU07_r", "AU09_r", "AU10_r",
     "AU12_r", "AU14_r", "AU15_r", "AU17_r", "AU20_r", "AU23_r", "AU25_r", "AU26_r", "AU45_r",
@@ -21,9 +23,6 @@ AU_PRESENCE_COLS = [
     "AU28_c", "AU45_c",
 ]
 GENERAL_COLS = ["frame", "timestamp", "confidence", "success"]
-
-Geometry = namedtuple("Geometry", ["vfov", "hfov"])
-GEOM = Geometry(vfov=0.28880, hfov=0.50545)
 MIMICRY_PARTNER_DF = (
     Path(__file__).resolve().parents[2]
     / "experiments/playground/features/openface_features/v_1.csv"  # todo move to datasetconfig for each dataset
@@ -45,57 +44,12 @@ def _load_and_fix_csv(path: Path) -> pd.DataFrame:
     return df[keep].copy()
 
 
-def _calculate_cumulative(df: pd.DataFrame, col: str) -> pd.DataFrame:
-    if col not in df.columns:
-        return df
-    out = df.copy()
-    cum_col = f"{col}s"
-    out[cum_col] = pd.to_numeric(out[col], errors="coerce")
-    out["clip"] = out["clip"].astype(str)
-    clips = sorted(out["clip"].unique().tolist(), key=lambda x: (0, int(x)) if str(x).isdigit() else (1, str(x)))
-    for i, clip in enumerate(clips[1:], 1):
-        prev_clip = clips[i - 1]
-        prev_max = out.loc[out["clip"] == prev_clip, cum_col].max()
-        prev_max = float(prev_max) if pd.notna(prev_max) else 0.0
-        out.loc[out["clip"] == clip, cum_col] = out.loc[out["clip"] == clip, cum_col] + prev_max
-    return out
-
-
-def _add_parts(df: pd.DataFrame, parts: dict) -> pd.DataFrame:
-    out = df.copy()
-    out["part"] = None
-    out["speaker"] = None
-    out["clip"] = out["clip"].astype(str)
-    ts = pd.to_numeric(out["timestamp"], errors="coerce") if "timestamp" in out.columns else pd.Series([None] * len(out))
-
-    for clip, part_list in parts.items():
-        clip_str = str(clip)
-        for p in part_list:
-            mask = out["clip"] == clip_str
-            if "timestamp" in out.columns:
-                if p.start is not None:
-                    mask &= ts >= p.start
-                if p.end is not None:
-                    mask &= ts < p.end
-            out.loc[mask, ["part", "speaker"]] = p.name, p.speaker
-
-    # fallback if part windows did not match
-    missing = out["part"].isna()
-    out.loc[missing, "part"] = "all"
-    out.loc[missing, "speaker"] = "participant"
-    return out
-
-
 def _prepare_for_functionals(pid_df: pd.DataFrame, parts: dict) -> pd.DataFrame:
-    out = pid_df.copy()
-    if "timestamp" in out.columns:
-        out["timestamp"] = pd.to_numeric(out["timestamp"], errors="coerce")
-        out.loc[out["timestamp"] == 0, "timestamp"] = 0.001
-    out = _calculate_cumulative(out, "frame")
-    out = _calculate_cumulative(out, "timestamp")
-    out = _add_parts(out, parts)
-    out = out.drop(columns=GENERAL_COLS + ["successful"], errors="ignore")
-    return out
+    return prepare_for_functionals(
+        pid_df,
+        parts,
+        drop_columns=GENERAL_COLS + ["successful"],
+    )
 
 
 def _action_unit_stats(df: pd.DataFrame) -> dict:
@@ -112,20 +66,6 @@ def _action_unit_stats(df: pd.DataFrame) -> dict:
             out[f"{c}_std"] = float(s.std())
             out[f"{c}_median"] = float(s.median())
     return out
-
-
-def _compute_gaze_functionals(df: pd.DataFrame) -> dict:
-    if not set(EYE_GAZE_COLS + ["timestamps"]).issubset(df.columns):
-        return {}
-    eg = EyeGazeFeatures(geometry_setup=GEOM).fit_transform(df[EYE_GAZE_COLS + ["timestamps"]])
-    return {k: float(v) for k, v in eg.items()}
-
-
-def _compute_head_functionals(df: pd.DataFrame) -> dict:
-    if not set(HEAD_COLS + ["timestamps", "frames"]).issubset(df.columns):
-        return {}
-    hp = HeadPoseFeatures().fit_transform(df[HEAD_COLS + ["timestamps", "frames"]])
-    return {k: float(v) for k, v in hp.items()}
 
 
 def _to_mimicry_input(df: pd.DataFrame) -> pd.DataFrame:

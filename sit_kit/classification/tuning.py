@@ -95,6 +95,8 @@ def nested_loo_optuna_xgb(
 
     X = X.reset_index(drop=True)
     y = y.reset_index(drop=True).astype(int)
+    classes = np.array(sorted(y.unique().tolist()))
+    class_to_idx = {c: i for i, c in enumerate(classes)}
 
     loo = LeaveOneOut()
     preds: list[int] = []
@@ -167,7 +169,15 @@ def nested_loo_optuna_xgb(
         tuned_model = _make_xgb(best_params, random_state=random_state, n_jobs=n_jobs)
         tuned_model.fit(Xtr_arr, ytr_arr)
         y_pred_outer = tuned_model.predict(Xva_arr)
-        y_prob_outer = tuned_model.predict_proba(Xva_arr)[0]
+        y_prob_outer_raw = tuned_model.predict_proba(Xva_arr)[0]
+        fold_classes = np.array(getattr(tuned_model, "classes_", classes))
+        y_prob_outer = np.zeros(len(classes), dtype=float)
+        for j, cls_label in enumerate(fold_classes):
+            if cls_label in class_to_idx:
+                y_prob_outer[class_to_idx[cls_label]] = float(y_prob_outer_raw[j])
+        s = y_prob_outer.sum()
+        if s > 0:
+            y_prob_outer = y_prob_outer / s
 
         preds.append(int(y_pred_outer[0]))
         probs.append(y_prob_outer)
@@ -191,6 +201,7 @@ def nested_loo_optuna_xgb(
         probs=np.vstack(probs),
         gts=np.array(gts),
         idx=np.array(idxs),
+        classes=classes,
     )
     return cv, fold_results
 

@@ -10,9 +10,10 @@ from sklearn.preprocessing import StandardScaler
 @dataclass
 class CVResult:
     preds: np.ndarray
-    probs: np.ndarray   # shape (N, 2)
+    probs: np.ndarray   # shape (N, C)
     gts:   np.ndarray
     idx:   np.ndarray   # validation indices order
+    classes: np.ndarray  # class order for probs columns
 
 class Trainer:
     """
@@ -27,6 +28,8 @@ class Trainer:
     def loo(self, X: pd.DataFrame, y: pd.Series) -> CVResult:
         X = X.reset_index(drop=True)
         y = y.reset_index(drop=True)
+        classes = np.array(sorted(pd.Series(y).unique().tolist()))
+        class_to_idx = {c: i for i, c in enumerate(classes)}
         loo = LeaveOneOut()
         preds, probs, gts, idxs = [], [], [], []
 
@@ -40,10 +43,18 @@ class Trainer:
 
             self.clf.fit(Xtr, ytr)
             p = self.clf.predict(Xva)
-            proba = self.clf.predict_proba(Xva)[0]
+            proba_raw = self.clf.predict_proba(Xva)[0]
+            fold_classes = np.array(getattr(self.clf, "classes_", classes))
+            aligned_proba = np.zeros(len(classes), dtype=float)
+            for j, cls_label in enumerate(fold_classes):
+                if cls_label in class_to_idx:
+                    aligned_proba[class_to_idx[cls_label]] = float(proba_raw[j])
+            s = aligned_proba.sum()
+            if s > 0:
+                aligned_proba = aligned_proba / s
 
             preds.append(p[0])
-            probs.append(proba)
+            probs.append(aligned_proba)
             gts.append(int(yva.iloc[0]))
             idxs.append(va[0])
 
@@ -52,4 +63,5 @@ class Trainer:
             probs=np.vstack(probs),
             gts=np.array(gts),
             idx=np.array(idxs),
+            classes=classes,
         )
