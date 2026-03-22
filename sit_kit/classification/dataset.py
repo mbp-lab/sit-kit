@@ -24,7 +24,9 @@ class ClassificationDataset:
     """
     data: pd.DataFrame
     y_col: str
-    modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "mimicry")
+    # modalities: Tuple[str, ...] = ("mimicry")
+    # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "mimicry")
+    modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio")
     # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio")
     # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "HR")
 
@@ -706,9 +708,9 @@ class ClassificationDataset:
         # ]
 
         # data = data[data['id'].isin(acmmm_all_ids)]
-        onset_cols = data.filter(like="onset").columns
-        data[onset_cols] = data[onset_cols].astype(int)
-        data = data.dropna(axis=1) # todo to delete
+        # onset_cols = data.filter(like="onset").columns
+        # data[onset_cols] = data[onset_cols].astype(int)
+        # data = data.dropna(axis=1) # todo to delete
 
         y_col = _guess_label_column(data, label_col_prefer)
         if data[y_col].dtype != "int64" and data[y_col].dtype != "int32":

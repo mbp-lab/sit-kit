@@ -5,12 +5,13 @@ from typing import Optional, Sequence, Tuple
 from sit_kit.features.signal_utils import DEFAULT_GAZE_GEOMETRY
 
 
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 DEFAULT_GROUP_COLUMN = "SITCondition.MULT"
 GROUP_COLUMN_ALIASES = ("SITCondition.MULT", "MULT")
-DEFAULT_GROUPS = ("ASC", "CON", "INT", "MIX")
+DEFAULT_GROUPS = ("ASD", "CON", "INT", "MIX")
 DEFAULT_PHASE_ORDER = ("neutral", "joy", "disgust")
 DEFAULT_GROUP_COLORS = {
-    "ASC": "#c2410c",
+    "ASD": "#c2410c",
     "CON": "#0f766e",
     "INT": "#7c3aed",
     "MIX": "#2563eb",
@@ -80,8 +81,8 @@ class ModalitySpec:
 class GazeBackgroundConfig:
     """Describe optional background images for gaze heatmaps."""
 
-    actress_image: Optional[Path] = None
-    monitor_image: Optional[Path] = None
+    actress_image: Optional[Path] = ASSETS_DIR / "actress_transparent.png"
+    monitor_image: Optional[Path] = ASSETS_DIR / "monitor_transparent.png"
     actress_extent: Tuple[float, float, float, float] = (
         -DEFAULT_GAZE_GEOMETRY.hfov / 2.0,
         DEFAULT_GAZE_GEOMETRY.hfov / 2.0,

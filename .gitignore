@@ -5,6 +5,7 @@
 .DS_Store
 sit_kit/.DS_Store
 __pycache__/
+.pycache/
 .coverage
 poetry.lock
 logs/
