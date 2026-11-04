@@ -26,6 +26,7 @@ def _dispatch_build(
     genders: Sequence[str],
     patient_id: Optional[str],
     gaze_background: Optional[GazeBackgroundConfig],
+    facial_visible: bool = True,
 ) -> List[Path]:
     """Dispatch one modality to the correct package-level builder."""
     if modality == "gaze":
@@ -46,6 +47,7 @@ def _dispatch_build(
             profiles=profiles,
             genders=genders,
             patient_id=patient_id,
+            show_axes=facial_visible,
         )
     if modality == "voice":
         return build_voice_outputs(
@@ -105,6 +107,7 @@ def build_modality_outputs(
     group_column: str = "SITCondition.MULT",
     gaze_background: Optional[GazeBackgroundConfig] = None,
     cache_config: Optional[VisualizationCacheConfig] = None,
+    facial_visible: bool = True,
 ) -> List[Path]:
     """Build all outputs for one modality using a shared visualization bundle."""
     include_figures = bool(profiles)
@@ -126,6 +129,7 @@ def build_modality_outputs(
         genders=genders,
         patient_id=patient_id,
         gaze_background=gaze_background,
+        facial_visible=facial_visible,
     )
 
 
@@ -141,6 +145,7 @@ def build_all_outputs(
     group_column: str = "SITCondition.MULT",
     gaze_background: Optional[GazeBackgroundConfig] = None,
     cache_config: Optional[VisualizationCacheConfig] = None,
+    facial_visible: bool = True,
 ) -> List[Path]:
     """Build all modalities using one consistent set of settings."""
     include_figures = bool(profiles)
@@ -165,6 +170,7 @@ def build_all_outputs(
                 genders=genders,
                 patient_id=patient_id,
                 gaze_background=gaze_background,
+                facial_visible=facial_visible,
             )
         )
     return created

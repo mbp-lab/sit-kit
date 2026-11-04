@@ -16,7 +16,7 @@ from sit_kit.visualizations.common import (
     save_figure,
 )
 from sit_kit.visualizations.config import DEFAULT_MODALITY_SPECS, DEFAULT_PHASE_ORDER
-from sit_kit.visualizations.data import VisualizationDataBundle, merge_with_labels
+from sit_kit.visualizations.data import VisualizationDataBundle, merge_with_labels, restrict_to_condition_groups
 from sit_kit.visualizations.stats import compare_two_groups, melt_voice_features
 
 
@@ -26,6 +26,9 @@ def prepare_voice_long(bundle: VisualizationDataBundle) -> pd.DataFrame:
     if long_df.empty:
         return long_df
     merged = merge_with_labels(long_df, bundle.labels)
+    merged = restrict_to_condition_groups(merged)
+    if merged.empty:
+        return merged
     merged["value"] = pd.to_numeric(merged["value"], errors="coerce")
     return merged.dropna(subset=["value"]).copy()
 

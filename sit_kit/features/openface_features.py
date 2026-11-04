@@ -25,7 +25,7 @@ AU_PRESENCE_COLS = [
 GENERAL_COLS = ["frame", "timestamp", "confidence", "success"]
 MIMICRY_PARTNER_DF = (
     Path(__file__).resolve().parents[2]
-    / "experiments/playground/features/openface_features/v_1.csv"  # todo move to datasetconfig for each dataset
+    / "experiments/playground/features/openface_features/ano_v_1.csv"  # todo move to datasetconfig for each dataset
 )
 
 

@@ -52,7 +52,7 @@ def add_parts(
     df: pd.DataFrame,
     parts: dict,
     timestamp_column: str = "timestamp",
-    fill_missing: bool = True,
+    fill_missing: bool = False,
 ) -> pd.DataFrame:
     """Attach SIT part and speaker labels to a signal table using clip timing."""
     out = df.copy()

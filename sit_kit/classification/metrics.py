@@ -251,6 +251,30 @@ def evaluate_subgroups_from_oof(
     return pd.concat(evaluated, ignore_index=True)
 
 
+def evaluate_multilabel_by_group(
+    frame: pd.DataFrame,
+    *,
+    group_col: str,
+    target_labels: Sequence[str] = DEFAULT_TARGET_LABELS,
+) -> pd.DataFrame:
+    """Evaluate multilabel predictions separately for each value in a grouping column."""
+
+    if group_col not in frame.columns:
+        raise ValueError(f"Expected grouping column '{group_col}' in multilabel OOF predictions.")
+    grouped_frames: list[pd.DataFrame] = []
+    for group_value, group_df in frame.groupby(group_col, dropna=False, sort=True):
+        metrics = evaluate_multilabel_predictions(
+            group_df.reset_index(drop=True),
+            target_labels=target_labels,
+            subgroup_name=str(group_value),
+        ).copy()
+        metrics.insert(0, group_col, str(group_value))
+        grouped_frames.append(metrics)
+    if not grouped_frames:
+        return pd.DataFrame()
+    return pd.concat(grouped_frames, ignore_index=True)
+
+
 def evaluate_clean_controls(
     frame: pd.DataFrame,
     *,

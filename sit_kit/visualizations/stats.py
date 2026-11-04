@@ -11,7 +11,7 @@ from sit_kit.visualizations.config import (
     GROUP_LABEL_COLUMN,
     ID_LIKE_COLUMNS,
 )
-from sit_kit.visualizations.data import merge_with_labels
+from sit_kit.visualizations.data import CONDITION_GROUP_ALIASES, condition_group_mask, merge_with_labels
 
 
 def numeric_feature_columns(
@@ -59,16 +59,23 @@ def collapse_to_subject_level(
     if merged.empty:
         return pd.DataFrame()
 
-    features = resolve_feature_columns(merged, feature_columns)
-    if not features:
-        return pd.DataFrame()
-
     base_columns = ["id"]
     if "dataset" in merged.columns:
         base_columns.append("dataset")
     base_columns.extend([GROUP_LABEL_COLUMN, "gender", "age"])
+    condition_columns = [
+        column_name
+        for aliases in CONDITION_GROUP_ALIASES.values()
+        for column_name in aliases
+        if column_name in merged.columns
+    ]
+    base_columns.extend(condition_columns)
     base_columns.extend(extra_group_columns)
-    base_columns = [column for column in base_columns if column in merged.columns]
+    base_columns = list(dict.fromkeys(column for column in base_columns if column in merged.columns))
+    features = resolve_feature_columns(merged, feature_columns, exclude_columns=base_columns)
+    if not features:
+        return pd.DataFrame()
+
     return merged.groupby(base_columns, dropna=False)[features].mean().reset_index()
 
 
@@ -92,6 +99,33 @@ def summarize_groups(
     group_columns.extend(extra_group_columns)
     rows = []
     features = resolve_feature_columns(subject_level, feature_columns, exclude_columns=group_columns)
+    condition_groups = [
+        group_name
+        for group_name in CONDITION_GROUP_ALIASES
+        if condition_group_mask(subject_level, group_name).any()
+    ]
+    if condition_groups and not extra_group_columns:
+        for group_name in condition_groups:
+            subset = subject_level.loc[condition_group_mask(subject_level, group_name)]
+            for feature in features:
+                series = subset[feature].dropna().astype(float)
+                if series.empty:
+                    continue
+                rows.append(
+                    {
+                        GROUP_LABEL_COLUMN: group_name,
+                        "feature": feature,
+                        "count": int(series.count()),
+                        "mean": float(series.mean()),
+                        "std": float(series.std(ddof=1)) if len(series) > 1 else np.nan,
+                        "median": float(series.median()),
+                        "q1": float(series.quantile(0.25)),
+                        "q3": float(series.quantile(0.75)),
+                        "minimum": float(series.min()),
+                        "maximum": float(series.max()),
+                    }
+                )
+        return pd.DataFrame(rows)
 
     for group_keys, subset in subject_level.groupby(group_columns, dropna=False):
         if not isinstance(group_keys, tuple):
@@ -203,8 +237,7 @@ def compare_subject_to_group(
     features = resolve_feature_columns(subject_level, feature_columns)
     subject_rows = subject_level[subject_level["id"].astype(str) == str(subject_id)]
     group_rows = subject_level[
-        (subject_level[GROUP_LABEL_COLUMN] == str(group_name).upper())
-        & (subject_level["id"].astype(str) != str(subject_id))
+        condition_group_mask(subject_level, group_name) & (subject_level["id"].astype(str) != str(subject_id))
     ]
     if subject_rows.empty or group_rows.empty:
         return pd.DataFrame()
@@ -268,8 +301,8 @@ def pairwise_group_differences(
     rows = []
     for feature in features:
         for left_group, right_group in combinations(groups, 2):
-            left_values = subject_level.loc[subject_level[GROUP_LABEL_COLUMN] == left_group, feature].dropna()
-            right_values = subject_level.loc[subject_level[GROUP_LABEL_COLUMN] == right_group, feature].dropna()
+            left_values = subject_level.loc[condition_group_mask(subject_level, left_group), feature].dropna()
+            right_values = subject_level.loc[condition_group_mask(subject_level, right_group), feature].dropna()
             if left_values.empty or right_values.empty:
                 continue
             test_result = compare_two_groups(left_values, right_values)

@@ -47,6 +47,14 @@ FEATURE_TABLE_NAMES = (
     "voice_features",
 )
 ALL_TABLE_NAMES = RAW_TABLE_NAMES + FEATURE_TABLE_NAMES
+CONDITION_GROUP_ALIASES = {
+    "ASD": ("SITCondition.ASD", "ASD"),
+    "MDD": ("SITCondition.MDD", "MDD"),
+    "SAD": ("SITCondition.SAD", "SAD"),
+    "ADHD": ("SITCondition.ADHD", "ADHD"),
+    "HG": ("SITCondition.HG", "HG", "SITCondition.CON", "CON"),
+}
+OTHER_GROUP_ALIASES = ("SITCondition.OTHER", "OTHER")
 
 
 def resolve_requested_tables(requested_tables: Optional[Sequence[str]] = None) -> List[str]:
@@ -227,17 +235,86 @@ def normalize_gender(value: object) -> str:
     return "unknown"
 
 
-def resolve_group_column(frame: pd.DataFrame, preferred: Optional[str] = None) -> str:
+def resolve_group_column(frame: pd.DataFrame, preferred: Optional[str] = None) -> Optional[str]:
     """Resolve the multiclass group column used for visualization comparisons."""
     if preferred and preferred in frame.columns:
         return preferred
     for column_name in GROUP_COLUMN_ALIASES:
         if column_name in frame.columns:
             return column_name
-    raise ValueError(
-        "Could not find a multiclass group column. "
-        f"Expected one of: {', '.join(GROUP_COLUMN_ALIASES)}"
+    return None
+
+
+def _truthy_condition(frame: pd.DataFrame, aliases: Sequence[str]) -> pd.Series:
+    """Return rows where any alias column stores a positive/bool label."""
+    mask = pd.Series(False, index=frame.index)
+    for column_name in aliases:
+        if column_name not in frame.columns:
+            continue
+        values = frame[column_name]
+        if values.dtype == bool:
+            column_mask = values.fillna(False)
+        else:
+            numeric = pd.to_numeric(values, errors="coerce")
+            text = values.astype(str).str.strip().str.lower()
+            column_mask = numeric.eq(1) | text.isin({"1", "true", "t", "yes", "y"})
+        mask |= column_mask.fillna(False)
+    return mask
+
+
+def _has_any_alias(frame: pd.DataFrame, aliases: Sequence[str]) -> bool:
+    return any(column_name in frame.columns for column_name in aliases)
+
+
+def _all_condition_mask(frame: pd.DataFrame, exclude_group: Optional[str] = None) -> pd.Series:
+    mask = pd.Series(False, index=frame.index)
+    for group_name, aliases in CONDITION_GROUP_ALIASES.items():
+        if exclude_group is not None and group_name == exclude_group:
+            continue
+        mask |= _truthy_condition(frame, aliases)
+    return mask
+
+
+def condition_group_mask(frame: pd.DataFrame, group_name: str) -> pd.Series:
+    """Return clear rows for one requested condition group."""
+    normalized_group = str(group_name).strip().upper()
+    if normalized_group == "CON":
+        normalized_group = "HG"
+
+    aliases = CONDITION_GROUP_ALIASES.get(normalized_group, ())
+    other_mask = _truthy_condition(frame, OTHER_GROUP_ALIASES)
+    if aliases and _has_any_alias(frame, aliases):
+        group_mask = _truthy_condition(frame, aliases)
+        if normalized_group == "HG":
+            return group_mask & ~_all_condition_mask(frame, exclude_group="HG") & ~other_mask
+        return group_mask & ~_all_condition_mask(frame, exclude_group=normalized_group) & ~other_mask
+
+    diagnostic_aliases = tuple(
+        alias
+        for alias_group, group_aliases in CONDITION_GROUP_ALIASES.items()
+        for alias in group_aliases
+        if alias_group != "HG"
     )
+    if normalized_group == "HG" and _has_any_alias(frame, diagnostic_aliases):
+        return ~_all_condition_mask(frame) & ~other_mask
+
+    if GROUP_LABEL_COLUMN in frame.columns:
+        labels = frame[GROUP_LABEL_COLUMN].astype(str).str.strip().str.upper()
+        if normalized_group == "HG":
+            return labels.isin({"HG", "CON"})
+        return labels == normalized_group
+
+    return pd.Series(False, index=frame.index)
+
+
+def derive_group_labels(frame: pd.DataFrame) -> pd.Series:
+    """Derive a primary condition label when an explicit group column is absent."""
+    labels = pd.Series(pd.NA, index=frame.index, dtype="string")
+
+    for group_name in ("ASD", "MDD", "SAD", "ADHD", "HG"):
+        group_mask = condition_group_mask(frame, group_name)
+        labels.loc[group_mask] = group_name
+    return labels
 
 
 def normalize_label_frame(
@@ -252,14 +329,22 @@ def normalize_label_frame(
     if LABEL_ID_COLUMN not in out.columns:
         raise ValueError(f"Expected '{LABEL_ID_COLUMN}' column in labels for dataset {dataset_name}")
 
-    use_group_column = resolve_group_column(out, preferred=group_column)
     out[LABEL_ID_COLUMN] = out[LABEL_ID_COLUMN].astype(str).str.strip()
     out = out.drop_duplicates(subset=[LABEL_ID_COLUMN]).reset_index(drop=True)
     out[GROUP_LABEL_COLUMN] = pd.Series(pd.NA, index=out.index, dtype="string")
-    group_mask = out[use_group_column].notna()
-    out.loc[group_mask, GROUP_LABEL_COLUMN] = (
-        out.loc[group_mask, use_group_column].astype(str).str.strip().str.upper()
-    )
+
+    derived_groups = derive_group_labels(out)
+    if derived_groups.notna().any():
+        out[GROUP_LABEL_COLUMN] = derived_groups
+    else:
+        use_group_column = resolve_group_column(out, preferred=group_column)
+        if use_group_column is None:
+            out[GROUP_LABEL_COLUMN] = derived_groups
+        else:
+            group_mask = out[use_group_column].notna()
+            out.loc[group_mask, GROUP_LABEL_COLUMN] = (
+                out.loc[group_mask, use_group_column].astype(str).str.strip().str.upper()
+            )
 
     if LABEL_GENDER_COLUMN not in out.columns:
         out[LABEL_GENDER_COLUMN] = "unknown"
@@ -301,7 +386,7 @@ def merge_with_labels(df: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame()
     out = df.copy()
-    if "dataset" in out.columns:
+    if "dataset" in df.columns:
         return out.merge(
             labels,
             left_on=["id", "dataset"],
@@ -318,17 +403,67 @@ def filter_by_group(
     gender: str = "all",
 ) -> pd.DataFrame:
     """Filter a modality table to one multiclass group and optional gender."""
-    merged = merge_with_labels(df, labels)
-    if merged.empty:
-        return merged
-    mask = merged[GROUP_LABEL_COLUMN] == str(group_name).upper()
+    if df is None or df.empty or labels is None or labels.empty:
+        return pd.DataFrame()
+
+    label_mask = condition_group_mask(labels, group_name)
     if gender != "all":
-        mask &= merged[LABEL_GENDER_COLUMN] == gender
-    return merged.loc[mask].copy()
+        label_mask &= labels[LABEL_GENDER_COLUMN] == gender
+    selected_labels = labels.loc[label_mask, [LABEL_ID_COLUMN, LABEL_DATASET_COLUMN]].copy()
+    if selected_labels.empty:
+        return pd.DataFrame()
+
+    frame_ids = df["id"].astype(str)
+    selected_labels[LABEL_ID_COLUMN] = selected_labels[LABEL_ID_COLUMN].astype(str)
+
+    if "dataset" in df.columns:
+        selected_pairs = pd.MultiIndex.from_frame(
+            selected_labels[[LABEL_ID_COLUMN, LABEL_DATASET_COLUMN]].rename(
+                columns={LABEL_ID_COLUMN: "id", LABEL_DATASET_COLUMN: "dataset"}
+            )
+        )
+        frame_pairs = pd.MultiIndex.from_arrays([frame_ids, df["dataset"]], names=["id", "dataset"])
+        return df.loc[frame_pairs.isin(selected_pairs)].copy()
+
+    selected_ids = set(selected_labels[LABEL_ID_COLUMN].tolist())
+    return df.loc[frame_ids.isin(selected_ids)].copy()
+
+
+def restrict_to_condition_groups(
+    df: pd.DataFrame,
+    group_names: Optional[Iterable[str]] = None,
+) -> pd.DataFrame:
+    """Return rows assigned to clear condition groups using current group semantics."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+
+    use_groups = [str(group).upper() for group in (group_names or CONDITION_GROUP_ALIASES.keys())]
+    rows = []
+    for group_name in use_groups:
+        subset = df.loc[condition_group_mask(df, group_name)].copy()
+        if subset.empty:
+            continue
+        subset[GROUP_LABEL_COLUMN] = "HG" if group_name == "CON" else group_name
+        rows.append(subset)
+    if not rows:
+        return pd.DataFrame(columns=df.columns)
+    return pd.concat(rows, ignore_index=True)
 
 
 def get_available_groups(labels: pd.DataFrame, preferred: Optional[Iterable[str]] = None) -> List[str]:
     """Return the observed groups in a stable order."""
+    condition_groups = [
+        group_name
+        for group_name in ("ASD", "MDD", "SAD", "ADHD", "HG")
+        if condition_group_mask(labels, group_name).any()
+    ]
+    if condition_groups:
+        if not preferred:
+            return condition_groups
+        ordered = [group for group in preferred if str(group).upper() in condition_groups]
+        ordered.extend(group for group in condition_groups if group not in ordered)
+        return ordered
+
     values = labels[GROUP_LABEL_COLUMN].dropna().astype(str).tolist()
     observed = []
     for value in values:

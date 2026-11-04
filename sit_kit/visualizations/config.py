@@ -8,13 +8,15 @@ from sit_kit.features.signal_utils import DEFAULT_GAZE_GEOMETRY
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 DEFAULT_GROUP_COLUMN = "SITCondition.MULT"
 GROUP_COLUMN_ALIASES = ("SITCondition.MULT", "MULT")
-DEFAULT_GROUPS = ("ASD", "CON", "INT", "MIX")
+DEFAULT_GROUPS = ("ASD", "MDD", "SAD", "ADHD", "HG")
 DEFAULT_PHASE_ORDER = ("neutral", "joy", "disgust")
 DEFAULT_GROUP_COLORS = {
     "ASD": "#c2410c",
+    "MDD": "#7c3aed",
+    "SAD": "#2563eb",
+    "ADHD": "#ea580c",
+    "HG": "#0f766e",
     "CON": "#0f766e",
-    "INT": "#7c3aed",
-    "MIX": "#2563eb",
 }
 PATIENT_COLOR = "#111827"
 LABEL_ID_COLUMN = "id"
@@ -165,8 +167,11 @@ DEFAULT_MODALITY_SPECS = {
         description="Reference-group facial mimicry comparisons.",
         default_features=(
             "mimicry_smile_max_corr_mean",
-            "mimicry_smile_mean_cosine",
-            "mimicry_all_selected_granger_strength_mean",
+            "mimicry_smile_max_cosine",
+            "mimicry_frown_disgust_max_corr_mean",
+            "mimicry_frown_disgust_max_cosine",
+            "mimicry_all_selected_max_corr_mean",
+            "mimicry_all_selected_max_cosine",
         ),
     ),
 }

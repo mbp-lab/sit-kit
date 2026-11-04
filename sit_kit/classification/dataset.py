@@ -25,8 +25,8 @@ class ClassificationDataset:
     data: pd.DataFrame
     y_col: str
     # modalities: Tuple[str, ...] = ("mimicry")
-    # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "mimicry")
-    modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio")
+    modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "mimicry")
+    # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio")
     # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio")
     # modalities: Tuple[str, ...] = ("facial", "gaze", "head", "audio", "HR")
 

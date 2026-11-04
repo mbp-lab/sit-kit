@@ -14,7 +14,7 @@ from sit_kit.visualizations.common import (
     save_figure,
 )
 from sit_kit.visualizations.config import DEFAULT_MODALITY_SPECS
-from sit_kit.visualizations.data import VisualizationDataBundle
+from sit_kit.visualizations.data import VisualizationDataBundle, restrict_to_condition_groups
 from sit_kit.visualizations.stats import (
     collapse_to_subject_level,
     compare_subject_to_group,
@@ -30,6 +30,9 @@ def prepare_head_long(
 ) -> Tuple[pd.DataFrame, List[str]]:
     """Convert subject-level head features into a long table for grouped plots."""
     subject_level = collapse_to_subject_level(bundle.head_features, bundle.labels)
+    if subject_level.empty:
+        return pd.DataFrame(), []
+    subject_level = restrict_to_condition_groups(subject_level)
     if subject_level.empty:
         return pd.DataFrame(), []
 

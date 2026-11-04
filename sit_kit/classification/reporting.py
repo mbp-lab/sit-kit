@@ -20,13 +20,13 @@ from sit_kit.classification.plots import (
     plot_ablation_overall_metrics,
     plot_ablation_per_label_auprc,
     plot_asd_ablation_metrics,
-    plot_asd_threshold_curves,
     plot_calibration_curves,
     plot_multiclass_class_distribution,
     plot_multiclass_confusion_matrices,
     plot_multiclass_ovr_roc_pr,
     plot_multilabel_metric_bars,
     plot_multilabel_roc_pr,
+    plot_multilabel_threshold_curves,
     plot_probability_distributions,
     plot_regime_comparison_summary,
     plot_regime_per_label_comparison,
@@ -229,6 +229,9 @@ def export_paper_report(
     asd_threshold_analysis: Optional[pd.DataFrame] = None,
     asd_threshold_operating_points: Optional[pd.DataFrame] = None,
     asd_error_analysis: Optional[pd.DataFrame] = None,
+    nested_tables: Optional[dict[str, pd.DataFrame]] = None,
+    pairwise_tables: Optional[dict[str, pd.DataFrame]] = None,
+    lodo_tables: Optional[dict[str, pd.DataFrame]] = None,
 ) -> PaperExportResult:
     """Export paper-ready tables, figures, and a concise markdown summary."""
 
@@ -275,11 +278,17 @@ def export_paper_report(
     if bootstrap_tables:
         table_bundles.update(bootstrap_tables)
     if asd_threshold_analysis is not None:
-        table_bundles["asd_threshold_analysis"] = asd_threshold_analysis.reset_index(drop=True)
+        table_bundles["multilabel_threshold_analysis"] = asd_threshold_analysis.reset_index(drop=True)
     if asd_threshold_operating_points is not None:
-        table_bundles["asd_threshold_operating_points"] = asd_threshold_operating_points.reset_index(drop=True)
+        table_bundles["multilabel_threshold_operating_points"] = asd_threshold_operating_points.reset_index(drop=True)
     if asd_error_analysis is not None:
         table_bundles["asd_error_analysis"] = asd_error_analysis.reset_index(drop=True)
+    if nested_tables:
+        table_bundles.update(nested_tables)
+    if pairwise_tables:
+        table_bundles.update(pairwise_tables)
+    if lodo_tables:
+        table_bundles.update(lodo_tables)
 
     for ablation_name, oof_df in (ablation_result.oof_by_ablation.items() if ablation_result is not None else []):
         table_bundles[f"ablation_oof_{ablation_name}"] = oof_df.reset_index(drop=True)
@@ -348,7 +357,7 @@ def export_paper_report(
         )
     if asd_threshold_analysis is not None and asd_threshold_operating_points is not None:
         figures.update(
-            plot_asd_threshold_curves(
+            plot_multilabel_threshold_curves(
                 asd_threshold_analysis,
                 operating_points=asd_threshold_operating_points,
                 figures_dir=output_paths.figures_dir,
@@ -366,6 +375,9 @@ def export_paper_report(
         asd_threshold_analysis=asd_threshold_analysis,
         asd_threshold_operating_points=asd_threshold_operating_points,
         asd_error_analysis=asd_error_analysis,
+        nested_tables=nested_tables or {},
+        pairwise_tables=pairwise_tables or {},
+        lodo_tables=lodo_tables or {},
         report_path=output_paths.report_path,
         table_paths=tables,
         figure_paths=figures,
@@ -435,6 +447,9 @@ def build_paper_report_markdown(
     asd_threshold_analysis: Optional[pd.DataFrame],
     asd_threshold_operating_points: Optional[pd.DataFrame],
     asd_error_analysis: Optional[pd.DataFrame],
+    nested_tables: dict[str, pd.DataFrame],
+    pairwise_tables: dict[str, pd.DataFrame],
+    lodo_tables: dict[str, pd.DataFrame],
     report_path: Path,
     table_paths: dict[str, Path],
     figure_paths: dict[str, Path],
@@ -452,6 +467,11 @@ def build_paper_report_markdown(
     multiclass_overall = multiclass_tables["multiclass_overall_metrics"].iloc[0]
     ablation_overall = ablation_tables.get("ablation_summary_overall", pd.DataFrame())
     ablation_per_label = ablation_tables.get("ablation_summary_per_label", pd.DataFrame())
+    nested_metrics = nested_tables.get("nested_multilabel_metrics", pd.DataFrame())
+    nested_threshold_summary = nested_tables.get("nested_multilabel_threshold_summary", pd.DataFrame())
+    pairwise_metrics = pairwise_tables.get("pairwise_binary_metrics", pd.DataFrame())
+    lodo_pooled_metrics = lodo_tables.get("multilabel_lodo_pooled_metrics", pd.DataFrame())
+    lodo_per_dataset_metrics = lodo_tables.get("multilabel_lodo_per_dataset_metrics", pd.DataFrame())
 
     lines = [
         "# ACMMM26 Paper Report",
@@ -553,32 +573,94 @@ def build_paper_report_markdown(
                     f"[{_fmt(row['ci_low'])}, {_fmt(row['ci_high'])}]"
                 )
 
-    if asd_threshold_analysis is not None and not asd_threshold_analysis.empty:
-        full_thresholds = asd_threshold_analysis.loc[
-            asd_threshold_analysis["subgroup"] == "full_sample"
-        ].sort_values("threshold")
-        threshold_05 = full_thresholds.loc[np.isclose(full_thresholds["threshold"].to_numpy(dtype=float), 0.5)]
+    if not nested_metrics.empty:
+        nested_overall = nested_metrics.loc[nested_metrics["row_type"] == "aggregate"]
+        if not nested_overall.empty:
+            row = nested_overall.iloc[0]
+            lines.extend([
+                "",
+                "## Nested Threshold Optimization",
+                f"- Nested macro AUROC: {_fmt(row['macro_auroc'])}",
+                f"- Nested macro AUPRC: {_fmt(row['macro_auprc'])}",
+                f"- Nested macro F1: {_fmt(row['macro_f1'])}",
+                f"- Nested micro F1: {_fmt(row['micro_f1'])}",
+            ])
+            if not nested_threshold_summary.empty:
+                for _, threshold_row in nested_threshold_summary.iterrows():
+                    label_name = threshold_row["label"] if "label" in threshold_row else threshold_row.iloc[0]
+                    lines.append(
+                        f"- {label_name} threshold mean/median: "
+                        f"{_fmt(threshold_row['threshold_mean'])} / {_fmt(threshold_row['threshold_median'])}"
+                    )
+
+    if not pairwise_metrics.empty:
         lines.extend([
             "",
-            "## ASD Threshold Analysis",
+            "## Pairwise Binary Diagnosis Results",
         ])
-        if not threshold_05.empty:
-            row = threshold_05.iloc[0]
+        for _, row in pairwise_metrics.iterrows():
             lines.append(
-                f"- Threshold 0.5: precision={_fmt(row['precision'])}, recall={_fmt(row['recall'])}, "
-                f"specificity={_fmt(row['specificity'])}, F1={_fmt(row['f1'])}"
+                f"- {row['pair_name']} ({row['analysis_mode']}): "
+                f"AUROC={_fmt(row['auroc'])}, AUPRC={_fmt(row['auprc'])}, "
+                f"F1={_fmt(row['f1'])}, balanced_accuracy={_fmt(row['balanced_accuracy'])}"
             )
-        if asd_threshold_operating_points is not None and not asd_threshold_operating_points.empty:
-            best_f1_row = asd_threshold_operating_points.loc[
-                (asd_threshold_operating_points["subgroup"] == "full_sample")
-                & (asd_threshold_operating_points["operating_point"] == "best_f1")
+
+    if not lodo_pooled_metrics.empty:
+        pooled_overall = lodo_pooled_metrics.loc[lodo_pooled_metrics["row_type"] == "aggregate"]
+        if not pooled_overall.empty:
+            row = pooled_overall.iloc[0]
+            lines.extend([
+                "",
+                "## Leave-One-Dataset-Out Results",
+                f"- Pooled macro AUROC: {_fmt(row['macro_auroc'])}",
+                f"- Pooled macro AUPRC: {_fmt(row['macro_auprc'])}",
+                f"- Pooled macro F1: {_fmt(row['macro_f1'])}",
+                f"- Pooled micro F1: {_fmt(row['micro_f1'])}",
+            ])
+            if not lodo_per_dataset_metrics.empty:
+                per_dataset_aggregate = lodo_per_dataset_metrics.loc[
+                    lodo_per_dataset_metrics["row_type"] == "aggregate"
+                ]
+                for _, dataset_row in per_dataset_aggregate.iterrows():
+                    lines.append(
+                        f"- {dataset_row['held_out_dataset']}: "
+                        f"macro_f1={_fmt(dataset_row['macro_f1'])}, "
+                        f"macro_auprc={_fmt(dataset_row['macro_auprc'])}, "
+                        f"macro_auroc={_fmt(dataset_row['macro_auroc'])}"
+                    )
+
+    if asd_threshold_analysis is not None and not asd_threshold_analysis.empty:
+        lines.extend([
+            "",
+            "## Threshold Analysis",
+        ])
+        full_thresholds = asd_threshold_analysis.loc[
+            asd_threshold_analysis["subgroup"] == "full_sample"
+        ].sort_values(["label", "threshold"])
+        for label_name in list(dict.fromkeys(full_thresholds["label"].astype(str).tolist())):
+            label_thresholds = full_thresholds.loc[full_thresholds["label"] == label_name]
+            threshold_05 = label_thresholds.loc[
+                np.isclose(label_thresholds["threshold"].to_numpy(dtype=float), 0.5)
             ]
-            if not best_f1_row.empty:
-                row = best_f1_row.iloc[0]
+            if not threshold_05.empty:
+                row = threshold_05.iloc[0]
                 lines.append(
-                    f"- Best full-sample F1 occurs at threshold={_fmt(row['threshold'])} "
-                    f"with F1={_fmt(row['f1'])} and recall={_fmt(row['recall'])}."
+                    f"- {label_name} at 0.5: precision={_fmt(row['precision'])}, "
+                    f"recall={_fmt(row['recall'])}, specificity={_fmt(row['specificity'])}, "
+                    f"F1={_fmt(row['f1'])}"
                 )
+            if asd_threshold_operating_points is not None and not asd_threshold_operating_points.empty:
+                best_f1_row = asd_threshold_operating_points.loc[
+                    (asd_threshold_operating_points["label"] == label_name)
+                    & (asd_threshold_operating_points["subgroup"] == "full_sample")
+                    & (asd_threshold_operating_points["operating_point"] == "best_f1")
+                ]
+                if not best_f1_row.empty:
+                    row = best_f1_row.iloc[0]
+                    lines.append(
+                        f"- {label_name} best full-sample F1 threshold={_fmt(row['threshold'])} "
+                        f"(F1={_fmt(row['f1'])}, recall={_fmt(row['recall'])})."
+                    )
 
     if asd_error_analysis is not None and not asd_error_analysis.empty:
         lines.extend([
@@ -730,14 +812,20 @@ def build_interpretation_bullets(
                 )
 
     if asd_threshold_analysis is not None and not asd_threshold_analysis.empty:
-        full_thresholds = asd_threshold_analysis.loc[
-            asd_threshold_analysis["subgroup"] == "full_sample"
+        threshold_source = asd_threshold_analysis
+        if "label" in threshold_source.columns:
+            threshold_source = threshold_source.loc[threshold_source["label"] == "ASD"]
+        full_thresholds = threshold_source.loc[
+            threshold_source["subgroup"] == "full_sample"
         ].sort_values("threshold")
         threshold_05 = full_thresholds.loc[np.isclose(full_thresholds["threshold"].to_numpy(dtype=float), 0.5)]
         if not threshold_05.empty and asd_threshold_operating_points is not None:
-            best_f1_row = asd_threshold_operating_points.loc[
-                (asd_threshold_operating_points["subgroup"] == "full_sample")
-                & (asd_threshold_operating_points["operating_point"] == "best_f1")
+            operating_point_source = asd_threshold_operating_points
+            if "label" in operating_point_source.columns:
+                operating_point_source = operating_point_source.loc[operating_point_source["label"] == "ASD"]
+            best_f1_row = operating_point_source.loc[
+                (operating_point_source["subgroup"] == "full_sample")
+                & (operating_point_source["operating_point"] == "best_f1")
             ]
             if not best_f1_row.empty:
                 baseline = threshold_05.iloc[0]

@@ -18,6 +18,11 @@ from sit_kit.classification.metrics import (
     evaluate_multilabel_predictions,
     evaluate_subgroups_from_oof,
 )
+from sit_kit.classification.thresholding import (
+    build_label_threshold_operating_points,
+    compute_label_threshold_analysis,
+    ensure_helper_columns,
+)
 from sit_kit.classification.xgb_loocv import run_multilabel_loocv
 
 
@@ -291,6 +296,25 @@ def bootstrap_confidence_intervals(
     }
 
 
+def compute_multilabel_threshold_analysis(
+    frame: pd.DataFrame,
+    *,
+    thresholds: Optional[Sequence[float]] = None,
+    target_labels: Sequence[str] = DEFAULT_TARGET_LABELS,
+    other_label: str = DEFAULT_OTHER_LABEL,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Compute threshold diagnostics and operating points for all multilabel targets."""
+
+    analysis_df = compute_label_threshold_analysis(
+        frame,
+        target_labels=target_labels,
+        other_label=other_label,
+        thresholds=thresholds,
+    )
+    operating_points_df = build_label_threshold_operating_points(analysis_df)
+    return analysis_df, operating_points_df
+
+
 def compute_asd_threshold_analysis(
     frame: pd.DataFrame,
     *,
@@ -298,98 +322,19 @@ def compute_asd_threshold_analysis(
     target_labels: Sequence[str] = DEFAULT_TARGET_LABELS,
     other_label: str = DEFAULT_OTHER_LABEL,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Compute ASD-focused threshold diagnostics over several subgroups."""
+    """Backward-compatible ASD-specific threshold diagnostics wrapper."""
 
-    threshold_values = (
-        list(thresholds)
-        if thresholds is not None
-        else [round(value, 2) for value in np.arange(0.05, 1.0, 0.05)]
+    analysis_df, operating_points_df = compute_multilabel_threshold_analysis(
+        frame,
+        thresholds=thresholds,
+        target_labels=target_labels,
+        other_label=other_label,
     )
-    working = _ensure_helper_columns(frame, target_labels=target_labels, other_label=other_label)
-
-    subgroup_masks = {
-        "full_sample": np.ones(len(working), dtype=bool),
-        "clean_control": working["is_clean_control"].to_numpy(dtype=bool),
-        "clear_case": working["is_clear_case"].to_numpy(dtype=bool),
-        "comorbid_case": working["is_comorbid_case"].to_numpy(dtype=bool),
-    }
-
-    asd_true_all = working["ASD_true"].to_numpy(dtype=int)
-    asd_prob_all = working["ASD_prob"].to_numpy(dtype=float)
-    clean_control_mask = subgroup_masks["clean_control"]
-    analysis_rows: list[dict[str, object]] = []
-
-    for threshold in threshold_values:
-        y_pred_all = (asd_prob_all >= float(threshold)).astype(int)
-        clean_control_flag_rate = (
-            float(y_pred_all[clean_control_mask].mean()) if clean_control_mask.any() else np.nan
-        )
-        asd_detection_rate = (
-            float(y_pred_all[asd_true_all == 1].mean()) if np.any(asd_true_all == 1) else np.nan
-        )
-        for subgroup_name, mask in subgroup_masks.items():
-            subgroup = working.loc[mask].reset_index(drop=True)
-            y_true = subgroup["ASD_true"].to_numpy(dtype=int)
-            y_prob = subgroup["ASD_prob"].to_numpy(dtype=float)
-            y_pred = (y_prob >= float(threshold)).astype(int)
-            metric_row = compute_per_label_binary_metrics(
-                label="ASD",
-                y_true=y_true,
-                y_pred=y_pred,
-                y_prob=y_prob,
-                subgroup_name=subgroup_name,
-                row_type="threshold",
-            )
-            support_positive = int(metric_row["support_positive"])
-            support_negative = int(metric_row["support_negative"])
-            metric_row.update(
-                {
-                    "threshold": float(threshold),
-                    "false_positive_rate": (
-                        np.nan
-                        if support_negative == 0
-                        else float(metric_row["fp"] / (metric_row["fp"] + metric_row["tn"]))
-                    ),
-                    "false_negative_rate": (
-                        np.nan
-                        if support_positive == 0
-                        else float(metric_row["fn"] / (metric_row["fn"] + metric_row["tp"]))
-                    ),
-                    "clean_control_flag_rate": clean_control_flag_rate,
-                    "asd_detection_rate": asd_detection_rate,
-                }
-            )
-            analysis_rows.append(metric_row)
-
-    analysis_df = pd.DataFrame(analysis_rows)
-    operating_points_df = build_asd_threshold_operating_points(analysis_df)
-    return analysis_df, operating_points_df
-
-
-def build_asd_threshold_operating_points(analysis_df: pd.DataFrame) -> pd.DataFrame:
-    """Extract notable ASD threshold operating points for annotation and reporting."""
-
-    rows: list[dict[str, object]] = []
-    for subgroup_name, subgroup_df in analysis_df.groupby("subgroup", sort=False):
-        subgroup_df = subgroup_df.sort_values("threshold").reset_index(drop=True)
-        rows.append(_operating_point_row(subgroup_name, "threshold_0.50", subgroup_df, threshold=0.5))
-        best_idx = subgroup_df["f1"].fillna(-np.inf).idxmax()
-        rows.append(_operating_point_row(subgroup_name, "best_f1", subgroup_df, row=subgroup_df.loc[best_idx]))
-        recall80 = subgroup_df.loc[subgroup_df["recall"].fillna(-np.inf) >= 0.80]
-        rows.append(_operating_point_row(
-            subgroup_name,
-            "recall_ge_0.80",
-            subgroup_df,
-            row=None if recall80.empty else recall80.iloc[0],
-        ))
-        recall90 = subgroup_df.loc[subgroup_df["recall"].fillna(-np.inf) >= 0.90]
-        rows.append(_operating_point_row(
-            subgroup_name,
-            "recall_ge_0.90",
-            subgroup_df,
-            row=None if recall90.empty else recall90.iloc[0],
-        ))
-    return pd.DataFrame(rows)
+    asd_analysis_df = analysis_df.loc[analysis_df["label"] == "ASD"].reset_index(drop=True)
+    asd_operating_points_df = operating_points_df.loc[
+        operating_points_df["label"] == "ASD"
+    ].reset_index(drop=True)
+    return asd_analysis_df, asd_operating_points_df
 
 
 def compute_asd_error_analysis(

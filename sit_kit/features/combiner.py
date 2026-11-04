@@ -51,8 +51,10 @@ class MultimodalFeatureCombiner:
         )
         ctx[ContextKeys.VISUAL_FEATURES] = visual_signals
         visual = _expand_visual(visual_signals)
+        # visual.to_csv(ctx['dataset'].processed / "wwu_visual.csv", index=False)
         merged = pd.merge(ctx['dataset'].label_fn(), visual, on="id", how="inner")
         opensmile = ctx.get(ContextKeys.OPENSMILE_FEATURES, pd.DataFrame())
+        # opensmile.to_csv(ctx['dataset'].processed / "wwu_audio.csv", index=False)
         if _is_nonempty_df(opensmile):
             merged = pd.merge(merged, opensmile, on="id", how="inner")
         ctx[ContextKeys.COMBINED_FEATURES] = merged

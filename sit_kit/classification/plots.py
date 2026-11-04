@@ -488,16 +488,58 @@ def plot_asd_ablation_metrics(
     return path
 
 
+def plot_multilabel_threshold_curves(
+    threshold_table: pd.DataFrame,
+    *,
+    operating_points: pd.DataFrame,
+    figures_dir: Path,
+) -> dict[str, Path]:
+    """Plot threshold trade-offs for each multilabel target."""
+
+    figure_paths: dict[str, Path] = {}
+    labels = list(dict.fromkeys(threshold_table["label"].astype(str).tolist()))
+    for label in labels:
+        label_thresholds = threshold_table.loc[threshold_table["label"] == label].reset_index(drop=True)
+        label_operating_points = operating_points.loc[operating_points["label"] == label].reset_index(drop=True)
+        figure_paths.update(
+            _plot_single_label_threshold_curves(
+                label_thresholds,
+                operating_points=label_operating_points,
+                figures_dir=figures_dir,
+                label=label,
+            )
+        )
+    return figure_paths
+
+
 def plot_asd_threshold_curves(
     threshold_table: pd.DataFrame,
     *,
     operating_points: pd.DataFrame,
     figures_dir: Path,
 ) -> dict[str, Path]:
-    """Plot ASD threshold trade-offs for paper-ready screening analysis."""
+    """Backward-compatible ASD-only threshold plotting wrapper."""
 
+    asd_thresholds = threshold_table.loc[threshold_table["label"] == "ASD"].reset_index(drop=True)
+    asd_operating_points = operating_points.loc[operating_points["label"] == "ASD"].reset_index(drop=True)
+    return _plot_single_label_threshold_curves(
+        asd_thresholds,
+        operating_points=asd_operating_points,
+        figures_dir=figures_dir,
+        label="ASD",
+    )
+
+
+def _plot_single_label_threshold_curves(
+    threshold_table: pd.DataFrame,
+    *,
+    operating_points: pd.DataFrame,
+    figures_dir: Path,
+    label: str,
+) -> dict[str, Path]:
     subgroup_order = ["full_sample", "clean_control", "clear_case", "comorbid_case"]
     figure_paths: dict[str, Path] = {}
+    label_slug = str(label).strip().lower()
 
     prf_fig, prf_axes = plt.subplots(2, 2, figsize=(12, 8))
     for ax, subgroup_name in zip(prf_axes.ravel(), subgroup_order, strict=False):
@@ -516,9 +558,9 @@ def plot_asd_threshold_curves(
         ax.set_ylim(0.0, 1.0)
         ax.grid(alpha=0.2)
     prf_axes.ravel()[0].legend(frameon=False)
-    prf_path = figures_dir / "asd_threshold_precision_recall_f1.png"
+    prf_path = figures_dir / f"{label_slug}_threshold_precision_recall_f1.png"
     save_figure(prf_fig, prf_path)
-    figure_paths["asd_threshold_precision_recall_f1"] = prf_path
+    figure_paths[f"{label_slug}_threshold_precision_recall_f1"] = prf_path
 
     spec_fig, spec_axes = plt.subplots(2, 2, figsize=(12, 8))
     for ax, subgroup_name in zip(spec_axes.ravel(), subgroup_order, strict=False):
@@ -536,9 +578,9 @@ def plot_asd_threshold_curves(
         ax.set_ylim(0.0, 1.0)
         ax.grid(alpha=0.2)
     spec_axes.ravel()[0].legend(frameon=False)
-    spec_path = figures_dir / "asd_threshold_specificity_npv.png"
+    spec_path = figures_dir / f"{label_slug}_threshold_specificity_npv.png"
     save_figure(spec_fig, spec_path)
-    figure_paths["asd_threshold_specificity_npv"] = spec_path
+    figure_paths[f"{label_slug}_threshold_specificity_npv"] = spec_path
 
     control_df = threshold_table.loc[threshold_table["subgroup"] == "clean_control"].copy().sort_values("threshold")
     control_fig, control_ax = plt.subplots(figsize=(8, 4.8))
@@ -555,11 +597,11 @@ def plot_asd_threshold_curves(
         control_ax.set_ylim(0.0, 1.0)
         control_ax.set_xlabel("Threshold")
         control_ax.set_ylabel("False Positive Rate")
-        control_ax.set_title("Clean-control ASD false-positive rate")
+        control_ax.set_title(f"Clean-control {label} false-positive rate")
         control_ax.grid(alpha=0.2)
-    control_path = figures_dir / "asd_threshold_clean_control_fpr.png"
+    control_path = figures_dir / f"{label_slug}_threshold_clean_control_fpr.png"
     save_figure(control_fig, control_path)
-    figure_paths["asd_threshold_clean_control_fpr"] = control_path
+    figure_paths[f"{label_slug}_threshold_clean_control_fpr"] = control_path
 
     sensitivity_fig, sensitivity_ax = plt.subplots(figsize=(8, 4.8))
     sensitivity_groups = ["full_sample", "clear_case", "comorbid_case"]
@@ -577,12 +619,12 @@ def plot_asd_threshold_curves(
     sensitivity_ax.set_ylim(0.0, 1.0)
     sensitivity_ax.set_xlabel("Threshold")
     sensitivity_ax.set_ylabel("Sensitivity")
-    sensitivity_ax.set_title("ASD sensitivity across thresholds")
+    sensitivity_ax.set_title(f"{label} sensitivity across thresholds")
     sensitivity_ax.legend(frameon=False)
     sensitivity_ax.grid(alpha=0.2)
-    sensitivity_path = figures_dir / "asd_threshold_sensitivity.png"
+    sensitivity_path = figures_dir / f"{label_slug}_threshold_sensitivity.png"
     save_figure(sensitivity_fig, sensitivity_path)
-    figure_paths["asd_threshold_sensitivity"] = sensitivity_path
+    figure_paths[f"{label_slug}_threshold_sensitivity"] = sensitivity_path
 
     return figure_paths
 

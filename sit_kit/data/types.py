@@ -7,7 +7,7 @@ class SITVersion(Enum):
     ONLINE_ADULT = 2
     ONLINE_KIDS_1 = 3
     ONLINE_KIDS_2 = 4
-    ONLINE_ED = 5
+    ONLINE_ED = 5  # Eating disorder
     ONLINE_ADULT_2_PARTS = 6
 
 

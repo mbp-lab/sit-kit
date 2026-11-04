@@ -1,6 +1,7 @@
 /sit_kit/data/datasets.py
-/experiments
+/experiments/*
 /tests
+/code_review
 /.idea
 .DS_Store
 sit_kit/.DS_Store
