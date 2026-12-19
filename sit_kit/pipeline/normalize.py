@@ -10,6 +10,10 @@ import pandas as pd
 
 from sit_kit.data.loader import DatasetLoader, SITDatasetConfig
 from sit_kit.pipeline.ledger import Ledger
+from sit_kit.pipeline.normalization_console import (
+    dataset_label, format_summary, frame_summary, review_hint, summarize,
+)
+from sit_kit.pipeline.normalization_progress import ClipProgress
 from sit_kit.pipeline.normalization_qc import (
     ClipResult, RunReport, StorageUnavailable, atomic_destination,
 )
@@ -97,7 +101,7 @@ def _check_indexed_cache(index, eligible_keys, records):
                                  reason="unmatched_indexed_cache")
 
 
-def _process(cfg, df, report, append, logger, index):
+def _process(cfg, df, report, append, logger, index, progress):
     processed = cfg.processed
     ledger = _normalization_ledger(processed, index)
     probe = ProbeStep(processed / "probes", ledger, cfg.name, logger)
@@ -113,7 +117,6 @@ def _process(cfg, df, report, append, logger, index):
 
     stems = Counter(output_stem(p) for p in df["path"])
     keep, probes, outputs = [], [], []
-    failures = 0
 
     for i, row in enumerate(df.itertuples(), 1):
         key = (row.id, row.clip)
@@ -133,18 +136,12 @@ def _process(cfg, df, report, append, logger, index):
                 elif sidecar.pending:
                     deferred_probes.append(sidecar)
         append(result)
+        progress.record(result)
         if result.reason == "missing_artifact":
             raise StorageUnavailable("Multiple historical outputs missing. Check storage.")
         if result.review:
             logger.warning("id=%s clip=%s stage=%s reason=%s warnings=%s",
                            *key, result.stage, result.reason, result.warnings)
-        if result.outcome == "failed":
-            failures += 1
-            if failures == 1 and logger.isEnabledFor(logging.ERROR):
-                print(f"[{cfg.name}] Clip failure ({result.reason}). See processed/qc/.",
-                      file=sys.stderr)
-        if i % 100 == 0 and logger.isEnabledFor(logging.INFO):
-            print(f"[{cfg.name}] {i}/{len(df)} processed, {failures} failed", file=sys.stderr)
 
     _check_indexed_cache(index, keys, report.records)
     # Keep loader order and columns. Do not join by ID or add QC to the downstream schema.
@@ -174,18 +171,19 @@ def _run(cfg, keep_unlabeled, logger, index, report):
                 report.discovered = len(loader.files)
             report.write_summary("in_progress")
             if logger.isEnabledFor(logging.INFO):
-                print(f"[{cfg.name}] {len(df)} eligible clips", file=sys.stderr)
+                print(f"[{dataset_label(cfg.name)}] {len(df)} eligible clips", file=sys.stderr)
             if df.empty:
                 _empty_selection(index, loader, report)
                 logger.warning("No files to process. Skipping.")
                 return None
-            return _process(cfg, df, report, append, logger, index)
+            with ClipProgress(len(df), logger, cfg.name) as progress:
+                return _process(cfg, df, report, append, logger, index, progress)
     except BaseException:
         logger.exception("Normalization interrupted")
         if report.storage_check_required:
             print("Check source and output storage. The previous index is historical.",
                   file=sys.stderr)
-        print(f"[{cfg.name}] Incomplete run. Check processed/qc/ and processed/logs/.",
+        print(f"[{dataset_label(cfg.name)}] Incomplete run. Check processed/qc/ and processed/logs/.",
               file=sys.stderr)
         raise
 
@@ -193,6 +191,19 @@ def _run(cfg, keep_unlabeled, logger, index, report):
 def _logger(cfg, key, level):
     return setup_logger(f"sitkit.{key}", cfg.processed / "logs" / f"{key}.log",
                         level=getattr(logging, level.upper(), logging.INFO), console=False)
+
+
+def _run_single(cfg, keep_unlabeled, logger, index):
+    report = RunReport(cfg)
+    result = _run(cfg, keep_unlabeled, logger, index, report)
+    # _run returns through the recording context only after the completed marker is published.
+    summary = summarize(report.summary("completed"), report.records)
+    if logger.isEnabledFor(logging.INFO):
+        lines = [frame_summary(summary.outputs)]
+        if hint := review_hint([summary]):
+            lines.append(hint)
+        print("\n".join(lines), file=sys.stderr)
+    return result
 
 
 def normalize_dataset(
@@ -204,7 +215,7 @@ def normalize_dataset(
     """Normalize an explicit config. Only validated clips enter the returned index."""
     index = normalized_index_path(cfg, out_name)
     logger = logger or _logger(cfg, cfg.name, "INFO")
-    return _run(cfg, keep_unlabeled, logger, index, RunReport(cfg))
+    return _run_single(cfg, keep_unlabeled, logger, index)
 
 
 def _registry_or_default(registry):
@@ -230,41 +241,7 @@ def normalize_dataset_by_key(
 ) -> Optional[Path]:
     cfg = _lookup(_registry_or_default(registry), dataset_key)
     index = normalized_index_path(cfg, out_name)
-    return _run(cfg, keep_unlabeled, _logger(cfg, dataset_key, log_level), index, RunReport(cfg))
-
-
-def _print_summary(summaries):
-    headings = ("Dataset", "Eligible", "Validated", "Unknown FPS", "Low FPS", "Failed",
-                "Warnings", "Review CSV", "New incomplete", "State")
-    rows = []
-    for s in summaries:
-        counts = s["outcomes"]
-        state = "clean"
-        if s["state"] != "completed":
-            state = "incomplete"
-        elif not s["eligible"]:
-            state = "empty"
-        elif s["review_rows"]:
-            state = "warnings"
-        rows.append((s["dataset"], s["eligible"], counts["validated"], counts["manual_review"],
-                     counts["excluded_low_fps"], counts["failed"], s["warning_clips"],
-                     s["review_rows"], s["newly_incomplete"], state))
-
-    totals = [sum(col) if None not in col else None for col in zip(*(row[1:-1] for row in rows))]
-    if not rows:
-        totals = [0] * (len(headings) - 2)
-    if any(r[-1] == "incomplete" for r in rows):
-        state = "incomplete"
-    elif any(r[-1] == "warnings" for r in rows):
-        state = "warnings"
-    else:
-        state = "clean" if any(r[-1] == "clean" for r in rows) else "empty"
-    rows.append(("Total", *totals, state))
-    widths = [max(len(str(v)) for v in column) for column in zip(headings, *rows)]
-    for row in (headings, *rows):
-        print("  ".join(str(v if v is not None else "-").rjust(w) for v, w in zip(row, widths)))
-    print("Per dataset see processed/qc/normalization_summary.json, normalization_report.csv "
-          "and manual_review.csv. Warnings count clips.")
+    return _run_single(cfg, keep_unlabeled, _logger(cfg, dataset_key, log_level), index)
 
 
 def normalize_datasets(
@@ -286,10 +263,11 @@ def normalize_datasets(
         try:
             out = _run(cfg, keep_unlabeled, _logger(cfg, key, log_level), index, report)
         except BaseException:
-            _print_summary([*summaries, report.summary("interrupted")])
+            partial = summarize(report.summary("interrupted"), report.records)
+            print(format_summary([*summaries, partial]))
             raise
-        summaries.append(report.summary("completed"))
+        summaries.append(summarize(report.summary("completed"), report.records))
         if out is not None:
             results.append(out)
-    _print_summary(summaries)
+    print(format_summary(summaries))
     return results

@@ -1,21 +1,25 @@
 """Synthetic reporting tests. Nothing here needs the ignored experiment or registry."""
 
+from contextlib import redirect_stdout
 import csv
 from dataclasses import replace
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
 from sit_kit.data.loader import SITDatasetConfig
 from sit_kit.data.types import SITVersion
 from sit_kit.pipeline.ledger import Ledger
-from sit_kit.pipeline.normalization_qc import ClipResult, compare
+from sit_kit.pipeline.normalization_qc import ClipResult, RunReport, compare
 from sit_kit.pipeline.normalize import normalize_dataset, normalize_dataset_by_key, normalize_datasets
+from sit_kit.pipeline.review_normalization import main as review
 
 
 def _config(root, name="DEMO"):
@@ -38,12 +42,17 @@ def _metadata(rate=25, frames=50, duration="2", canonical=False):
     return {"streams": [video], "format": fmt}
 
 
-def _fake_media(monkeypatch, inputs, *, fail=(), invalid=()):
+def _fake_media(monkeypatch, inputs, *, fail=(), invalid=(), output_frames=None):
     """Keys are stems in a synthetic raw directory. Counts distinguish raw from output probes."""
     calls = []
     candidates = {}
     monkeypatch.setattr("sit_kit.data.loader.Loader", lambda src, extensions: SimpleNamespace(
         load=lambda: sorted(src.glob("*.mp4"))))
+
+    def output_stem(path):
+        stem = candidates.get(path, path.stem)
+        # A staged canonical copy retains the synthetic source bytes.
+        return stem if stem in inputs else path.read_text()
 
     def probe(path, **kwargs):
         if path.parent.name == "raw":
@@ -52,11 +61,10 @@ def _fake_media(monkeypatch, inputs, *, fail=(), invalid=()):
             if isinstance(value, BaseException):
                 raise value
             return value
-        stem = candidates.get(path, path.stem)
-        if stem not in inputs:  # A staged canonical copy retains the synthetic source bytes.
-            stem = path.read_text()
+        stem = output_stem(path)
         calls.append(("validate", stem))
-        return _metadata(30, 60, duration=None if stem in invalid else "2", canonical=True)
+        count = (output_frames or {}).get(stem, 60)
+        return _metadata(30, count, duration=None if stem in invalid else "2", canonical=True)
 
     def run(cmd, *, check, capture_output, text):
         assert check and capture_output and text
@@ -71,6 +79,9 @@ def _fake_media(monkeypatch, inputs, *, fail=(), invalid=()):
                 raise subprocess.CalledProcessError(1, cmd, stderr="restricted diagnostics")
         else:
             assert cmd[0] == "ffprobe"
+            if output_frames:
+                count = output_frames.get(output_stem(Path(cmd[-1])), 60)
+                return subprocess.CompletedProcess(cmd, 0, str(count), "")
         return subprocess.CompletedProcess(cmd, 0, "60", "")
 
     monkeypatch.setattr("sit_kit.pipeline.steps_video.ffprobe_json", probe)
@@ -142,7 +153,9 @@ def test_ten_eligible_with_skips_failure_and_warning(tmp_path, monkeypatch, caps
     assert len(list((cfg.processed / "normalized").iterdir())) == 6
 
     console = capsys.readouterr()
-    assert "Total" in console.out and "warnings" in console.out and "processed/qc/" in console.out
+    assert "Total" not in console.out and "11 files found, 10 eligible clips" in console.out
+    assert "missing duration" in console.out and console.out.count("processed/qc/") == 1
+    assert "2 held (2 IDs), 1 low FPS, 1 failed" in console.out
     assert "Clip failure" in console.err and "Done." not in console.out
     public = console.out + console.err + "".join(p.read_text() for p in (cfg.processed / "qc").iterdir())
     assert "restricted diagnostics" not in public and str(cfg.raw) not in public
@@ -155,20 +168,27 @@ def test_no_input_all_skipped_and_replaced_review(tmp_path, monkeypatch, capsys)
     inputs = {"001_2": _metadata(None, 50, None)}
     _fake_media(monkeypatch, inputs)
     assert normalize_datasets(registry={"DEMO": cfg}) == []
-    assert "empty" in capsys.readouterr().out
-    summary, rows, review = _reports(cfg)
+    empty = capsys.readouterr().out
+    assert "empty" in empty and "Normalized frames | no outputs" in empty
+    args = ["--qc-dir", str(cfg.processed / "qc")]
+    assert review(args) == 0 and capsys.readouterr().out == empty
+    summary, rows, manual = _reports(cfg)
     assert summary["state"] == "completed" and summary["eligible"] == 0
-    assert not rows and not review
+    assert not rows and not manual
     _populate(cfg, inputs)
     index = cfg.processed / "index_normalized_DEMO.parquet"
     assert normalize_dataset(cfg) == index
+    assert "Normalized frames | no outputs" in capsys.readouterr().err
     assert pd.read_parquet(index).empty
     assert _reports(cfg)[2][0]["outcome"] == "manual_review"
 
     inputs["001_2"] = _metadata()
     (cfg.raw / "001_2.mp4").write_bytes(b"new")
     assert normalize_datasets(registry={"DEMO": cfg}) == [index]
-    assert "clean" in capsys.readouterr().out
+    clean = capsys.readouterr().out
+    assert "completed" in clean and "Total" not in clean
+    assert "0/1 compared" in clean and "1 unassessed" in clean
+    assert "0 low, 0 high" not in clean
     assert _reports(cfg)[2] == []
     assert list(pd.read_parquet(index)["id"]) == ["001"]
 
@@ -178,9 +198,9 @@ def test_no_input_all_skipped_and_replaced_review(tmp_path, monkeypatch, capsys)
     (cfg.raw / "001_2.mp4").write_bytes(b"changed again")
     assert normalize_dataset(cfg) == index
     assert pd.read_parquet(index).empty
-    summary, _, review = _reports(cfg)
+    summary, _, manual = _reports(cfg)
     assert summary["state"] == "completed" and not summary["storage_check_required"]
-    assert review[0]["outcome"] == "manual_review"
+    assert manual[0]["outcome"] == "manual_review"
 
 
 def test_registry_is_lazy_and_overrides_are_scoped(tmp_path, monkeypatch, capsys):
@@ -234,6 +254,7 @@ def test_isolated_failures_then_interrupted_rerun(tmp_path, monkeypatch, capsys)
     assert [r["reason"] for r in review] == ["probe_error", "missing_output_duration", "invalid_metadata"]
     assert review[1]["output_duration_s"] == ""
     before = index.read_bytes()
+    capsys.readouterr()
     inputs["004_2"] = KeyboardInterrupt()
     with TestCase().assertRaises(KeyboardInterrupt):
         normalize_datasets(registry={cfg.name: cfg})
@@ -245,7 +266,9 @@ def test_isolated_failures_then_interrupted_rerun(tmp_path, monkeypatch, capsys)
     with journal.open() as file:
         progress = list(csv.DictReader(file))
     assert len(progress) == 3 and all(r["run_id"] == partial["run_id"] for r in progress)
-    assert index.read_bytes() == before and "incomplete" in capsys.readouterr().out
+    console = capsys.readouterr()
+    assert index.read_bytes() == before and "incomplete" in console.out
+    assert "Normalized frames" not in console.out + console.err
     inputs["001_2"] = FileNotFoundError("ffprobe")
     with TestCase().assertRaises(FileNotFoundError):
         normalize_dataset(cfg)
@@ -420,6 +443,16 @@ def test_swapped_output_rejected_without_prior_failure(tmp_path, monkeypatch):
 
 def test_swapped_output_rejected_after_failed_cached_validation(tmp_path, monkeypatch):
     _check_swapped_output(tmp_path, monkeypatch, fail_validation=True)
+
+
+def test_cached_validation_failure_is_a_check_not_a_success(tmp_path, monkeypatch, capsys):
+    cfg, *_ = _cached_pair(tmp_path, monkeypatch, fail_validation=True)
+    capsys.readouterr()
+    assert review(["--qc-dir", str(cfg.processed / "qc")]) == 0
+    out = capsys.readouterr().out
+    assert "2 cached outputs checked" in out and "revalidated" not in out
+    assert "1 validated" in out and "1 failed" in out and "0 encoder attempts" in out
+    assert "temporary decode failure" not in out and "001" not in out
 
 
 def test_failed_cached_validation_allows_retry_and_new_conversion(tmp_path, monkeypatch):
@@ -679,6 +712,7 @@ def test_detached_output_tree_does_not_trigger_bulk_encoding(tmp_path, monkeypat
     before = index.read_bytes()
     (cfg.processed / "normalized").rename(tmp_path / "detached")
     calls.clear()
+    capsys.readouterr()
     with TestCase().assertRaises(RuntimeError):
         normalize_datasets(registry={cfg.name: cfg})
     summary = _reports(cfg)[0]
@@ -687,6 +721,7 @@ def test_detached_output_tree_does_not_trigger_bulk_encoding(tmp_path, monkeypat
     assert summary["storage_check_required"]
     console = capsys.readouterr()
     assert "storage" in console.err.lower() and "incomplete" in console.out
+    assert "Normalized frames" not in console.out + console.err
     assert len(list((tmp_path / "detached").glob("*.mkv"))) == 2
     for path in (tmp_path / "detached").glob("*.mkv"):
         path.rename(cfg.processed / "normalized" / path.name)
@@ -834,3 +869,217 @@ def test_later_unknown_key_rejected_before_first_dataset(tmp_path, monkeypatch, 
     public = console.out + console.err + str(caught.exception)
     assert all(value not in public for value in [*keys, str(tmp_path), "001_2"])
     assert not calls and not cfg.processed.exists()
+
+
+def test_timing_holds_and_warned_validations_on_warm_rerun(tmp_path, monkeypatch, capsys):
+    cfg = _config(tmp_path)
+    cfg.parts = {"1": [], "2": [], "3": []}
+    ids = ("0007", "0012", "0098", "0190")
+    inputs = {f"{pid}_{clip}": _metadata(25, 50, None) for pid in ids for clip in cfg.parts}
+    inputs["0007_2"] = _metadata(None, 990, None)  # Absent average
+    for clip in cfg.parts:
+        meta = _metadata(None, 970, None)
+        meta["streams"][0]["avg_frame_rate"] = "0/0"
+        inputs[f"0012_{clip}"] = meta
+    inputs["0098_1"]["streams"][0]["avg_frame_rate"] = "0/0"  # r_frame_rate rescues this
+    _populate(cfg, inputs)
+    calls = _fake_media(monkeypatch, inputs)
+    registry = {cfg.name: cfg}
+    paths = normalize_datasets(registry=registry)
+    first, rows, _ = _reports(cfg)
+    assert first["newly_incomplete"] == 2 and first["activity"]["encoder_attempts"] == 8
+    rescued = next(r for r in rows if r["id"] == "0098" and r["clip"] == "1")
+    assert rescued["source_fps_origin"] == "r_frame_rate" and rescued["outcome"] == "validated"
+    calls.clear()
+    capsys.readouterr()
+
+    assert normalize_datasets(registry=registry) == paths
+    live = capsys.readouterr()
+    assert live.err.count("12/12 processed") == 1
+    assert all(value not in live.out + live.err for value in (*ids, str(tmp_path), ".mp4"))
+    assert len(live.out.splitlines()) <= 6 and "Total" not in live.out
+    assert "4 held (2 IDs)" in live.out and "2 IDs incomplete after validation" in live.out
+    assert "12 probes reused, 8 cached outputs checked, 0 encoder attempts" in live.out
+    assert live.out.count("Normalized frames |") == 1
+    assert "0/8 compared" in live.out and "8 unassessed" in live.out
+    assert "0 low, 0 high" not in live.out
+    assert "12 sources missing duration, 4 unusable average rates" in live.out
+    assert live.out.count("No strict timing comparisons") == 1
+    assert live.out.count("--qc-dir") == 1 and "Warning code" not in live.out
+    saved, full, manual = _reports(cfg)
+    assert saved["newly_incomplete"] == 2 and len(full) == len(manual) == 12
+    assert saved["outcomes"] == dict(validated=8, manual_review=4, excluded_low_fps=0, failed=0)
+    assert saved["activity"] == dict(probe_hits=12, normalized_hits=8, copies=0,
+                                     encoder_attempts=0, encoder_failures=0)
+    assert all(r["peer_count"] == "0" and not r["median_frames"] for r in full)
+
+    args = ["--qc-dir", str(cfg.processed / "qc")]
+    assert review(args) == 0
+    assert capsys.readouterr().out == live.out
+    assert review([*args, "--verbose"]) == 0
+    verbose = capsys.readouterr().out
+    assert all(value not in verbose for value in (*ids, str(tmp_path), ".mp4", "--show-ids"))
+    assert "4 manual timing decisions (2 IDs)" in verbose
+    assert "12 clips with warnings (8 validated)" in verbose and "12 review CSV rows" in verbose
+    assert "reported FPS (1), unknown FPS (3)" in verbose
+    assert "no compatible peers (4)" in verbose and "All sources lack usable duration" in verbose
+    for code, counts in [("missing_source_duration", "8 4 0 0 12"),
+                         ("invalid_avg_frame_rate", "1 3 0 0 4")]:
+        assert f"{code} {counts}" in " ".join(verbose.split())
+    private = StringIO()
+    private.isatty = lambda: True
+    with redirect_stdout(private):
+        assert review([*args, "--show-ids"]) == 0
+    details = private.getvalue()
+    assert all(text not in details for text in ("0098", "0190", "--qc-dir", "files found"))
+    pairs = [line.strip().split(")")[0] + ")" for line in details.splitlines()
+             if line.strip().startswith('("')]
+    assert pairs == ['("0007", "2")', '("0012", "1")', '("0012", "2")', '("0012", "3")']
+    assert len(calls) == 8 and all(kind == "validate" for kind, _ in calls)
+
+
+def test_output_flags_keep_index_and_cache_across_entry_points(tmp_path, monkeypatch, capsys):
+    cfg = _config(tmp_path)
+    registry = {cfg.name: cfg}
+    inputs = {f"{pid}_2": _metadata() for pid in ("SHORT", "LONG", "MID", "NEXT")}
+    inputs["COPY_2"] = _metadata(30, 60, canonical=True)
+    _populate(cfg, inputs)
+    counts = {"SHORT_2": 57, "LONG_2": 63}  # Others have 60 decoded frames.
+    calls = _fake_media(monkeypatch, inputs, output_frames=counts)
+    tools = Mock(wraps=subprocess.run)
+    monkeypatch.setattr(subprocess, "run", tools)
+    [index] = normalize_datasets(registry=registry)
+    live = capsys.readouterr()
+    verdict = "Normalized frames | 5/5 compared, 1 low, 1 high, 0 unassessed"
+    assert verdict in live.out and "clean" not in live.out
+    assert live.out.count("Normalized frames") == live.out.count("--output-qc") == 1
+    assert len(live.out.splitlines()) <= 6 and "Normalized frames" not in live.err
+    assert all(stem.split("_")[0] not in live.out + live.err for stem in inputs)
+    assert tools.call_count == 9  # Four encodes, five decode counts.
+    assert len(calls) == 14  # Five source and five output probes, four encodes.
+    cold, rows, manual = _reports(cfg)
+    assert cold["activity"]["copies"] == 1 and cold["outcomes"]["validated"] == 5
+    assert not manual and not cold["warning_clips"] and not cold["newly_incomplete"]
+    assert all(r["outcome"] == "validated" and not r["warnings"] for r in rows)
+    frame = pd.read_parquet(index)
+    assert set(frame["id"]) == {stem.split("_")[0] for stem in inputs}
+    outputs = {Path(p): Path(p).read_bytes() for p in frame["norm_path"]}
+
+    calls.clear()
+    tools.reset_mock()
+    with patch.object(pd, "read_parquet", side_effect=AssertionError("unexpected index read")):
+        assert normalize_datasets(registry=registry) == [index]
+    warm = capsys.readouterr()
+    assert verdict in warm.out and "5 cached outputs checked" in warm.out
+    assert review(["--qc-dir", str(cfg.processed / "qc")]) == 0
+    assert capsys.readouterr().out == warm.out
+    assert tools.call_count == 5 and calls == [("validate", stem) for stem in sorted(inputs)]
+    for invoke in (lambda: normalize_dataset(cfg),
+                   lambda: normalize_dataset_by_key(cfg.name, registry=registry)):
+        assert invoke() == index
+        single = capsys.readouterr()
+        assert not single.out and single.err.count(verdict) == 1
+    assert normalize_dataset_by_key(cfg.name, registry=registry, log_level="WARNING") == index
+    quiet = capsys.readouterr()
+    assert not quiet.out and not quiet.err
+    assert tools.call_count == len(calls) == 20
+    assert all(kind == "validate" for kind, _ in calls)
+    pd.testing.assert_frame_equal(pd.read_parquet(index), frame)
+    assert all(path.read_bytes() == data for path, data in outputs.items())
+
+
+def test_all_comparable_outputs_without_flags_need_no_prompt(tmp_path, monkeypatch, capsys):
+    cfg = _config(tmp_path)
+    inputs = {f"PEER{n}_2": _metadata() for n in range(4)}
+    _populate(cfg, inputs)
+    _fake_media(monkeypatch, inputs)
+    assert len(normalize_datasets(registry={cfg.name: cfg})) == 1
+    live = capsys.readouterr().out
+    assert "Normalized frames | 4/4 compared, 0 low, 0 high, 0 unassessed" in live
+    assert "clean" in live and "--qc-dir" not in live and "Total" not in live
+    assert review(["--qc-dir", str(cfg.processed / "qc")]) == 0
+    assert capsys.readouterr().out == live
+
+
+def test_partial_participant_still_contributes_validated_output(tmp_path, monkeypatch, capsys):
+    cfg = _config(tmp_path)
+    cfg.parts = {"1": [], "2": []}
+    inputs = {f"{pid}_{clip}": _metadata() for pid in ("PART", "REF1", "REF2", "REF3")
+              for clip in cfg.parts}
+    inputs["PART_1"] = _metadata(None, 40, None)
+    _populate(cfg, inputs)
+    _fake_media(monkeypatch, inputs, output_frames={"PART_2": 57})
+    [index] = normalize_datasets(registry={cfg.name: cfg})
+    live = capsys.readouterr().out
+    assert "Normalized frames | 4/7 compared, 1 low, 0 high, 3 unassessed" in live
+    assert "1 held (1 ID)" in live and "1 ID incomplete after validation" in live
+    assert len(live.splitlines()) <= 6 and "PART" not in live
+    assert live.count("--qc-dir") == live.count("--show-ids") == live.count("--output-qc") == 1
+    assert review(["--qc-dir", str(cfg.processed / "qc")]) == 0
+    assert capsys.readouterr().out == live
+    frame = pd.read_parquet(index)
+    assert list(frame.loc[frame["id"] == "PART", "clip"]) == ["2"]
+    assert [r["outcome"] for r in _reports(cfg)[2]] == ["manual_review"]
+
+
+def test_totals_count_dataset_id_pairs(tmp_path, monkeypatch, capsys):
+    inputs = {"0007_2": _metadata(None, 50, None), "0012_2": _metadata(10),
+              "0098_2": _metadata(), "0190_2": _metadata()}
+    registry = {key: _config(tmp_path / key, key) for key in ("ALPHA", "BETA")}
+    # Three validations per dataset are insufficient. Pooling them would create false peers.
+    common = inputs.copy()
+    for key, cfg in registry.items():
+        extra = {f"{key}{n}_2": _metadata() for n in range(2)}
+        _populate(cfg, {**common, **extra})
+        inputs.update(extra)
+    _fake_media(monkeypatch, inputs, fail={"0098_2"})
+    assert len(normalize_datasets(registry=registry)) == 2
+    out = capsys.readouterr().out
+    total = next(line for line in out.splitlines() if line.strip().startswith("Total"))
+    # Files, eligible, validated, held, held IDs, low, failed, incomplete IDs and warned.
+    assert total.split() == ["Total", "12", "12", "6", "2", "2", "2", "2", "6", "2"]
+    assert out.count("Total") == out.count("--qc-dir") == 1
+    for key in registry:
+        assert sum(line.strip().startswith(key + " ") for line in out.splitlines()) == 1
+        assert f"[{key}] Normalized frames | 0/3 compared, 3 unassessed" in out
+    assert "dataset-ID pairs" in out and "restricted diagnostics" not in out
+
+
+def test_progress_does_not_claim_report_publication(tmp_path, monkeypatch, capsys):
+    cfg = _config(tmp_path)
+    inputs = {"0007_2": _metadata()}
+    _populate(cfg, inputs)
+    _fake_media(monkeypatch, inputs)
+    write_summary = RunReport.write_summary
+
+    def fail_publication(self, state):
+        if self.dataset == cfg.name and state == "completed":
+            raise OSError("private diagnostic")
+        write_summary(self, state)
+
+    monkeypatch.setattr(RunReport, "write_summary", fail_publication)
+    with TestCase().assertRaises(OSError):
+        normalize_datasets(registry={cfg.name: cfg})
+    console = capsys.readouterr()
+    assert "1/1 processed" in console.err and "Incomplete run" in console.err
+    assert "? IDs incomplete" in console.out and "Partial counts only" in console.out
+    assert "interrupted" in console.out and "completed" not in console.out
+    assert "private diagnostic" not in console.out + console.err
+    assert "Normalized frames" not in console.out + console.err
+    assert _reports(cfg)[0]["newly_incomplete"] is None
+
+    with TestCase().assertRaises(OSError):
+        normalize_dataset(cfg)
+    with TestCase().assertRaises(OSError):
+        normalize_dataset_by_key(cfg.name, registry={cfg.name: cfg})
+    console = capsys.readouterr()
+    assert "Normalized frames" not in console.out + console.err
+
+    previous = _config(tmp_path / "previous", "EARLIER")
+    _populate(previous, inputs)
+    with TestCase().assertRaises(OSError):
+        normalize_datasets(registry={previous.name: previous, cfg.name: cfg})
+    console = capsys.readouterr()
+    assert console.out.count("Normalized frames") == 1
+    assert "[EARLIER] Normalized frames | 0/1 compared" in console.out
+    assert "interrupted" in console.out and "private diagnostic" not in console.out + console.err

@@ -1,0 +1,142 @@
+name: Publish SIT-KIT handbook
+
+"on":
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install only the handbook tools
+        run: |
+          python -I -m venv "$RUNNER_TEMP/docs-tools"
+          "$RUNNER_TEMP/docs-tools/bin/python" -I -m pip install zensical==0.1.7
+          echo "$RUNNER_TEMP/docs-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify the project site
+        id: handbook
+        shell: python -I {0}
+        run: |
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import unquote, urldefrag, urljoin
+          import json, os, shutil, subprocess, tempfile
+
+          work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          project, public = work / "project", work / "public"
+          site = project / "site"
+          pages = ("", "getting-started/", "normalization/")
+          example = "assets/normalize_dataset.py"
+
+          def copy(source, dest):
+              if any(p.is_symlink() for p in (source, *source.parents)):
+                  raise SystemExit(f"Link in path: {source}")
+              if not source.is_file() or source.stat().st_nlink != 1:
+                  raise SystemExit(f"Expected a regular file: {source}")
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, dest)
+
+          for name in ("zensical.toml", "docs/index.md", "docs/getting-started.md",
+                       "docs/normalization.md", "docs/assets/mark.svg", "docs/assets/handbook.css"):
+              copy(Path(name), project / name)
+          copy(Path("examples/normalize_dataset.py"), project / "docs" / example)
+          subprocess.run(["zensical", "build", "--clean", "--strict"], cwd=project, check=True)
+
+          # Ship only the modern theme files used by these pages and the bundled license.
+          files = {page + "index.html" for page in pages}
+          files.update({"search.json", example, "assets/handbook.css", "assets/mark.svg",
+                        "assets/javascripts/LICENSE"})
+          for pattern in ("javascripts/bundle.*.min.js", "javascripts/workers/search.*.min.js",
+                          "stylesheets/modern/main.*.min.css", "stylesheets/modern/palette.*.min.css"):
+              asset, = (site / "assets").glob(pattern)
+              files.add(asset.relative_to(site).as_posix())
+          for name in sorted(files):
+              copy(site / name, public / name)
+
+          expected = {public / name for name in files}
+          if any(not p.is_file() or not p.stat().st_size or p.stat().st_nlink != 1 for p in expected):
+              raise SystemExit("Missing, empty or linked Pages file")
+          expected.update(parent for name in files for parent in (public / name).parents
+                          if parent.is_relative_to(public) and parent != public)
+          if set(public.rglob("*")) != expected or any(p.is_symlink() for p in expected):
+              raise SystemExit("Unexpected Pages artifact contents")
+          original = subprocess.check_output(["git", "show", "HEAD:examples/normalize_dataset.py"])
+          if (public / example).read_bytes() != original:
+              raise SystemExit("Example download differs from the tracked source")
+
+          # Check the Pages project prefix without contacting the public site.
+          base = "https://mbp-lab.github.io/sit-kit/"
+          anchors, links = set(), []
+          class Page(HTMLParser):
+              config = False
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  self.config = tag == "script" and attrs.get("id") == "__config"
+                  if "id" in attrs:
+                      anchors.add((page, attrs["id"]))
+                  for key in ("href", "src", "action"):
+                      if key in attrs:
+                          links.append(urljoin(base + page, attrs[key]))
+
+              def handle_data(self, text):
+                  if self.config:
+                      self.config = False
+                      config = json.loads(text)
+                      links.append(urljoin(base + page, config["search"]))
+                      links.append(urljoin(base + page, config["base"] + "/search.json"))
+
+          for page in pages:
+              Page().feed((public / page / "index.html").read_text())
+          if base + example not in links or links.count(base + "search.json") != len(pages):
+              raise SystemExit("Missing example link or page search configuration")
+          items = json.loads((public / "search.json").read_text())["items"]
+          if not any(i["location"] == "normalization/#private-review" and
+                     "--output-qc" in i["text"] for i in items):
+              raise SystemExit("Missing normalization review in search")
+          links.extend(urljoin(base, item["location"]) for item in items)
+          for link in links:
+              url, fragment = urldefrag(link)
+              path = unquote(url.removeprefix(base))
+              if not url.startswith(base) or path not in (*pages, *files):
+                  raise SystemExit(f"Invalid project link: {link}")
+              if fragment and (path, unquote(fragment)) not in anchors:
+                  raise SystemExit(f"Missing anchor: {link}")
+
+          print("\n".join(sorted(files)))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"path={public}", file=out)
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ steps.handbook.outputs.path }}
+
+  deploy:
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy handbook to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

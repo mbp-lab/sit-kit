@@ -1,0 +1,185 @@
+/* Shared tokens. Zensical controls the palette switch and responsive drawers. */
+:root {
+  --md-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+body[data-md-color-scheme][data-md-color-primary] {
+  --ink: #142d38;
+  --muted: #506471;
+  --line: #dce5e6;
+  --paper: #f5f8f8;
+  --tint: #e2f3ef;
+  --teal: #006960;
+  --amber: #895008;
+  --red: #ab342f;
+  --md-default-bg-color: #fefefd;
+  --md-default-fg-color: #314550;
+  --md-default-fg-color--light: var(--muted);
+  --md-typeset-color: var(--md-default-fg-color);
+  --md-code-bg-color: var(--paper);
+  --md-code-fg-color: var(--ink);
+  --md-typeset-a-color: var(--teal);
+  --md-accent-fg-color: var(--teal);
+  --md-accent-fg-color--transparent: var(--tint);
+  --md-primary-fg-color: var(--teal);
+  --md-primary-bg-color: var(--md-default-bg-color);
+}
+body[data-md-color-scheme="slate"][data-md-color-primary] {
+  --ink: #eff8f8;
+  --muted: #adbec6;
+  --line: #344951;
+  --paper: #1c3038;
+  --tint: #183e3f;
+  --teal: #78dfce;
+  --amber: #ffca7b;
+  --red: #ffa49a;
+  --md-default-bg-color: #112128;
+  --md-default-fg-color: #d1dfe4;
+}
+
+/* Masthead and reading rails */
+.md-header { background: var(--md-default-bg-color); box-shadow: 0 1px var(--line) }
+.md-header__inner { min-height: 3.2rem }
+.md-header__button.md-logo { padding: .2rem; margin-right: .1rem }
+.md-header__button.md-logo img { height: 1.65rem }
+.md-header__title { color: var(--ink); font-size: 1.04rem; letter-spacing: -.035em }
+.md-header__option:has(:focus-visible) { outline: 2px solid var(--teal); border-radius: .4rem }
+.md-header__source { display: none }
+.md-header__option { order: 2; margin-inline: .5rem .3rem }
+@media (min-width: 45em) {
+  .md-grid { max-width: min(64rem, 100% - 2.4rem) }
+  .md-search__button { width: 15rem; border: 1px solid var(--line); background: var(--paper); color: var(--muted) }
+  .md-search__button:hover { background: var(--tint) }
+}
+@media (min-width: 76.25em) {
+  .md-sidebar--primary .md-nav--primary::before {
+    content: "Documentation"; display: block; padding: .35rem .8rem .65rem;
+  }
+  .md-sidebar--primary .md-nav__list .md-nav__link {
+    font-size: .75rem; min-height: 2rem; gap: .55rem;
+  }
+}
+.md-nav--primary::before, .md-sidebar--secondary .md-nav__title {
+  font-size: .59rem; text-transform: uppercase; letter-spacing: .1em;
+  font-weight: 700; color: var(--muted);
+}
+.md-sidebar--secondary .md-nav--secondary > .md-nav__list { border-left: 1px solid var(--line) }
+.md-sidebar--secondary .md-nav__link { color: var(--muted); line-height: 1.45; border-radius: 0 }
+.md-sidebar--secondary .md-nav__item .md-nav__link--active { color: var(--teal); font-weight: 650 }
+.md-nav--primary .md-nav__link--active { font-weight: 650 }
+:focus-visible { outline: 3px solid var(--teal); outline-offset: 3px }
+
+/* Article typography */
+.md-typeset { font-size: .85rem; line-height: 1.65 }
+.md-typeset > :is(p,ul,ol) { max-width: 76ch }
+.md-typeset :is(h1,h2,h3,strong) { color: var(--ink) }
+.md-typeset h1 { font-size: clamp(1.55rem, 3.2vw, 2.12rem); line-height: 1.15; letter-spacing: -.035em; margin-bottom: .45em }
+.md-typeset h2 { font-size: 1.45em; line-height: 1.28; margin: 1.65em 0 .65em; text-wrap: balance }
+.md-typeset h3 { font-size: 1.12em; font-weight: 650; margin: 1.65em 0 .6em }
+.md-typeset .lead { font-size: 1.12em; line-height: 1.58; max-width: 62ch; margin-top: 0 }
+.md-typeset a { text-underline-offset: .18em; text-decoration-thickness: 1px }
+.md-typeset a:hover { text-decoration-thickness: 2px }
+.md-typeset :is(.admonition,details) { font-size: .93em }
+.md-typeset :is(details.info, .admonition.note) { border-color: var(--teal); background: var(--tint) }
+.md-typeset :is(details.info summary, .note .admonition-title) { background: transparent }
+.md-typeset :is(details.info summary, .note .admonition-title)::before,
+.md-typeset details.info summary::after { background-color: var(--teal) }
+.md-typeset .twemoji { vertical-align: -.16em }
+.routes p { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1.25rem; margin: 1.25rem 0 }
+.routes a { font-size: .75rem; font-weight: 600; text-decoration: none }
+.routes a:last-child:hover { text-decoration: underline }
+.routes .twemoji { margin-left: .25em }
+.md-typeset .md-button { padding: .64em 1.18em; border-radius: .4rem; font-size: .75rem; font-weight: 600 }
+.md-typeset .md-button--primary:is(:focus,:hover) { background: color-mix(in srgb, var(--teal) 85%, var(--ink)); opacity: 1 }
+
+/* Single workflow figure. All labels remain text at phone sizes. */
+.md-typeset .workflow {
+  display: flex; align-items: center; width: 100%; gap: 1.45rem;
+  padding: 1.18rem 1rem 1.18rem .55rem; background: var(--paper);
+  border: 1px solid var(--line); border-radius: .65rem;
+  color: var(--ink); font-size: .68rem; font-weight: 600; line-height: 1.3;
+}
+.md-typeset .workflow ul { display: flex; flex: 1; list-style: none }
+.md-typeset .workflow :is(ul,li,p) { margin: 0; padding: 0 }
+.workflow li { flex: 1; position: relative; display: grid; justify-items: center; gap: .5rem }
+.workflow li .twemoji {
+  display: grid; place-items: center; height: 2.35rem; width: 2.35rem;
+  border-radius: .7rem; color: var(--teal); background: var(--tint);
+}
+.workflow li .twemoji svg { width: 1.35rem; height: 1.35rem; stroke-width: 1.7 }
+.workflow li:not(:last-child)::after {
+  content: "→"; position: absolute; left: 100%; transform: translateX(-50%);
+  color: var(--muted); font-size: 1.05rem; line-height: 2.35rem; font-weight: 400;
+}
+.workflow .outputs { display: grid; gap: .5rem; position: relative }
+@media (min-width: 40.01em) {
+  .workflow li .twemoji { margin-top: .2rem }
+  .workflow li:not(:last-child)::after { top: .2rem }
+  .outputs::before, .outputs::after { transform: translateY(-.56rem) }
+}
+.workflow .outputs p {
+  display: flex; align-items: center; gap: .42rem; padding: .45rem .6rem;
+  border: 1px solid var(--line); border-radius: .35rem; background: var(--md-default-bg-color);
+}
+.outputs .twemoji { color: var(--teal); font-size: .88rem }
+.outputs p:last-child .twemoji { color: var(--amber) }
+.outputs::before, .outputs::after { content: ""; position: absolute; opacity: .7 }
+.outputs::before {
+  top: 22%; bottom: 22%; right: 100%; width: .85rem;
+  border: 1px solid var(--muted); border-right: 0; border-radius: .35rem 0 0 .35rem;
+}
+.outputs::after { right: calc(100% + .85rem); top: 50%; width: 1.5rem; border-top: 1px solid var(--muted) }
+
+/* Command blocks and data tables */
+.md-typeset :not(pre) > code { overflow-wrap: anywhere; white-space: normal }
+.md-typeset pre > code { border: 1px solid var(--line); border-radius: .45rem; padding: .85rem 2.4rem .85rem .85rem; font-size: .85em }
+.md-typeset .language-bash pre {
+  --md-code-bg-color: #18323b; --md-code-fg-color: #f3fcfa;
+  --md-code-bg-color--lighter: #18323b; --md-code-bg-color--light: #18323b;
+}
+.language-bash pre code span { color: inherit }
+.language-bash code > span[id]::before { content: "$"; margin-right: .7em; color: #7de1ca }
+.md-typeset .md-code__button { color: var(--muted); min-width: 24px; min-height: 24px }
+.md-typeset .language-bash .md-code__button { color: #d4e5e3 }
+.md-typeset .language-bash .md-code__button:is(:hover,:focus-visible) { color: #7de1ca; outline-color: #7de1ca }
+.md-typeset .md-code__nav { top: .56em; right: .5em }
+.md-typeset__table { width: 100% }
+.md-typeset table:not([class]) {
+  display: table; width: 100%; font-size: .89em; line-height: 1.55; font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line); border-radius: .45rem; overflow: hidden;
+}
+.md-typeset table:not([class]) :is(th,td) { padding: .7rem .8rem; border-color: var(--line); vertical-align: middle }
+.md-typeset table:not([class]) th { background: var(--paper); color: var(--ink); font-weight: 650; min-width: 0 }
+.md-typeset table:not([class]) code { white-space: nowrap }
+.md-typeset table:not([class]):has(th:nth-child(4)) { min-width: 22rem }
+.status {
+  display: inline-flex; width: max-content; gap: .35em; align-items: center; white-space: nowrap;
+  font-size: .91em; font-weight: 600; padding: .2em .62em; border-radius: 2em;
+  background: color-mix(in srgb, currentColor 9%, transparent); color: var(--teal);
+}
+.review { color: var(--amber) }
+.failed { color: var(--red) }
+.status .twemoji { flex: none }
+
+@media (max-width: 40em) {
+  .md-main__inner { margin-top: .5rem }
+  .md-header__inner { min-height: 2.8rem }
+  .md-typeset { font-size: .81rem }
+  .md-typeset li code { font-size: .8em; padding-inline: .2em }
+  .md-typeset pre > code { font-size: .78em }
+  .routes p { flex-direction: column; align-items: flex-start }
+  .md-typeset .workflow { flex-direction: column; gap: 1.3rem; padding: 1rem .2rem; font-size: .59rem }
+  .workflow ul { width: 100% }
+  .workflow li .twemoji { width: 1.95rem; height: 1.95rem }
+  .workflow li .twemoji svg { width: 1.05rem; height: 1.05rem }
+  .workflow li:not(:last-child)::after { font-size: .8rem; line-height: 1.95rem }
+  .workflow .outputs { grid-template-columns: 1fr 1fr }
+  .workflow .outputs p { justify-content: center; padding: .4rem }
+  .outputs::before { inset: auto 25% 100%; height: .5rem; width: auto; border: 1px solid var(--muted); border-bottom: 0; border-radius: .35rem .35rem 0 0 }
+  .outputs::after { left: 50%; top: -1rem; height: .5rem; border-left: 1px solid var(--muted); border-top: 0 }
+  .md-typeset table:not([class]) :is(th,td) { padding: .55rem }
+}
+@media (max-width: 22em) {
+  .language-bash code > span[id]::before { content: none }
+  .md-typeset .language-bash pre > code { font-size: .73em; padding-inline: .5rem 2rem }
+}
