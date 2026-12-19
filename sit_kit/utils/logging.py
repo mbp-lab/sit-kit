@@ -2,7 +2,8 @@ from __future__ import annotations
 import logging, sys
 from pathlib import Path
 
-def setup_logger(name: str, log_path: Path, level: int = logging.INFO) -> logging.Logger:
+def setup_logger(name: str, log_path: Path, level: int = logging.INFO, *,
+                 console: bool = True) -> logging.Logger:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -15,12 +16,12 @@ def setup_logger(name: str, log_path: Path, level: int = logging.INFO) -> loggin
     fh.setLevel(level)
     fh.setFormatter(fmt)
 
-    ch = logging.StreamHandler(sys.stdout)
-    ch.setLevel(level)
-    ch.setFormatter(fmt)
-
     logger.addHandler(fh)
-    logger.addHandler(ch)
+    if console:
+        ch = logging.StreamHandler(sys.stdout)
+        ch.setLevel(level)
+        ch.setFormatter(fmt)
+        logger.addHandler(ch)
     logger.propagate = False
     return logger
 

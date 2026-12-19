@@ -8,7 +8,7 @@ def sha1_file(path: Path, chunk=1<<20) -> str:
             h.update(b)
     return h.hexdigest()
 
-def ffprobe_json(path: Path) -> dict:
+def ffprobe_json(path: Path, *, on_diagnostic=None) -> dict:
     """
         Robust probe: count frames, show all streams + format.
         nb_read_frames requires -count_frames.
@@ -21,8 +21,10 @@ def ffprobe_json(path: Path) -> dict:
         "-show_format",
         str(path),
     ]
-    out = subprocess.check_output(cmd)
-    return json.loads(out)
+    result = subprocess.run(cmd, check=True, capture_output=True)
+    if on_diagnostic and result.stderr.strip():
+        on_diagnostic(result.stderr.decode("utf-8", errors="replace"))
+    return json.loads(result.stdout)
 
 def _safe_ratio(s: str) -> float:
     if not s:
