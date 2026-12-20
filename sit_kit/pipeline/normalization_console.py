@@ -4,9 +4,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from .normalization_counts import (
-    OUTPUT_MIN_PEERS, OUTPUT_THRESHOLD_PCT, OutputTotals, compare_outputs, output_totals,
+    OUTPUT_MIN_PEERS, OUTPUT_THRESHOLD_PCT, SOURCE_MIN_PER_SECOND, OutputTotals, SourceTotals,
 )
 from .normalization_qc import OUTCOMES
+from .normalization_review import Review
 
 
 # Only display known public codes, never tool diagnostics or path-like reasons.
@@ -57,6 +58,8 @@ class DatasetSummary:
     peers: Counter
     diagnostics: list[str]
     outputs: OutputTotals | None
+    sources: SourceTotals | None
+    has_report: bool
 
 
 def frame_summary(totals):
@@ -71,11 +74,24 @@ def frame_summary(totals):
             f"(±{OUTPUT_THRESHOLD_PCT}% of peer median)")
 
 
+def source_summary(dataset):
+    s = dataset.sources
+    return (f"Source frames/output s <{SOURCE_MIN_PER_SECOND}: "
+            f"{s.sparse} sparse ({_number(s.ids, 'ID')}), {s.unassessed} unassessed")
+
+
 def review_hint(datasets):
     completed = [d for d in datasets if d.outputs is not None]
     output = any(d.outputs.needs_review for d in completed)
+    location = ""
+    if any(d.has_report for d in completed):
+        location = "Private processed/qc/normalization_review.txt"
+        if len(datasets) > 1:
+            location += " (Report yes)"
     note = ""
-    if any(d.counts[1] > d.outputs.validated for d in completed):
+    if any(d.sources.sparse or d.sources.unassessed for d in completed):
+        flags = "--source-qc --show-ids"
+    elif any(d.counts[1] > d.outputs.validated for d in completed):
         flags = "--show-ids"
         if output:
             note = " (add --output-qc for outputs)"
@@ -84,8 +100,11 @@ def review_hint(datasets):
     elif any(d.counts[-1] for d in completed):
         flags = "--verbose"
     else:
-        return ""
-    return (f"From processed/qc/{note} run "
+        return location
+    prefix = location + " | From QC" if location else "From processed/qc/"
+    if "--show-ids" in flags:
+        prefix += " in private"
+    return (f"{prefix}{note} run "
             f"python -B -m sit_kit.pipeline.review_normalization --qc-dir . {flags}")
 
 
@@ -123,7 +142,7 @@ def _number(count, noun):
     return f"{_known(count)} {noun}{'' if count == 1 else 's'}"
 
 
-def summarize(summary, records):
+def summarize(summary, records, *, review=None, has_report=False, checks_failed=False):
     """Keep only aggregates between datasets. An interrupted run has no final deficit."""
     held_ids, failed_ids = set(), set()
     codes = defaultdict(Counter)
@@ -154,8 +173,10 @@ def summarize(summary, records):
               len(held_ids), outcomes["excluded_low_fps"], outcomes["failed"],
               summary["newly_incomplete"], summary["warning_clips"])
     state = "completed"
-    outputs = (output_totals(compare_outputs(records))
-               if summary["state"] == "completed" else None)
+    if summary["state"] == "completed" and review is None and not checks_failed:
+        review = Review(summary, records)
+    outputs = review.outputs if review else None
+    sources = review.sources if review else None
     diagnostics = []
     if summary["state"] != "completed":
         state = "interrupted"
@@ -164,7 +185,8 @@ def summarize(summary, records):
     elif not eligible:
         state = "empty"
     else:
-        if not summary["review_rows"] and not outputs.needs_review:
+        if (outputs and not summary["review_rows"] and not outputs.needs_review
+                and not sources.sparse and not sources.unassessed):
             state = "clean"
         diagnostics = [
             f"{_number(summary['pre_normalization_exclusions'], 'pre-QC exclusion')}, "
@@ -189,7 +211,8 @@ def summarize(summary, records):
             diagnostics.extend(_warning_lines(codes))
     warnings = Counter({code: values.total() for code, values in codes.items()})
     return DatasetSummary(dataset_label(summary["dataset"]), state, counts,
-                          Counter(summary["activity"]), warnings, peers, diagnostics, outputs)
+                          Counter(summary["activity"]), warnings, peers, diagnostics, outputs,
+                          sources, has_report)
 
 
 def _highlights(datasets, eligible):
@@ -220,37 +243,47 @@ def _highlights(datasets, eligible):
         yield "Strict comparisons  |  " + _breakdown(peers)
 
 
-def _table(datasets, totals, partial):
+def _table(datasets, partial, *, reports=True):
     headings = ("Dataset", "Run", "Files", "Eligible", "Valid", "Held", "Held IDs", "Low FPS",
-                "Failed", "Incomplete IDs", "Warn")
-    rows = [(d.name, d.state, *d.counts) for d in datasets]
+                "Failed", "Incomplete IDs", "Warn", "Sparse", "IDs", "Src?", "Low", "High", "Out?")
+    rows = []
+    for d in datasets:
+        s, o = d.sources, d.outputs
+        checks = ((s.sparse, s.ids, s.unassessed, o.low, o.high, o.unassessed)
+                  if s else (None,) * 6)
+        rows.append((d.name, d.state, *d.counts, *checks))
+    totals = [sum(col) if None not in col else None for col in list(zip(*rows))[2:]]
+    if reports:
+        headings += ("Report",)
+        rows = [(*row, "yes" if d.has_report else "-") for row, d in zip(rows, datasets)]
+        totals.append("")
     rows.append(("Total", "partial" if partial else "", *totals))
     widths = [max(len(str(_known(v))) for v in column) for column in zip(headings, *rows)]
     for row in (headings, *rows):
-        yield "  ".join(str(_known(v)).rjust(w) for v, w in zip(row, widths))
-    yield "ID totals count dataset-ID pairs."
+        yield " ".join(str(_known(v)).rjust(w) for v, w in zip(row, widths)).rstrip()
+    yield (f"Sparse <{SOURCE_MIN_PER_SECOND} source frames/output s. Src? and Out? unassessed. "
+           "Low/High refer to output length. ID totals count dataset-ID pairs.")
 
 
-def format_summary(datasets, *, verbose=False):
+def format_summary(datasets, *, verbose=False, batch=False):
     if not datasets:
         return "No datasets selected (empty)."
     totals = [sum(col) if None not in col else None for col in zip(*(d.counts for d in datasets))]
     files, eligible, valid, held, ids, low, failed, missing, warned = totals
     partial = any(d.state == "interrupted" for d in datasets)
-    if len(datasets) == 1:
+    if len(datasets) == 1 and not batch:
         dataset = datasets[0]
         state = dataset.state
         if state in ("clean", "empty"):
             state = f"completed ({state})"
         lines = [f"{dataset.name} {state}  |  {_number(files, 'file')} found, "
                  f"{_number(eligible, 'eligible clip')}, {_known(valid)} validated"]
-        if eligible == 0 and not partial:
-            return "\n".join([lines[0], frame_summary(dataset.outputs)])
-        lines.append(f"{_known(held)} held ({_number(ids, 'ID')}), {_known(low)} low FPS, "
-                     f"{_known(failed)} failed  |  "
-                     f"{_number(missing, 'ID')} incomplete after validation")
+        if eligible != 0 or partial:
+            lines.append(f"{_known(held)} held ({_number(ids, 'ID')}), {_known(low)} low FPS, "
+                         f"{_known(failed)} failed  |  "
+                         f"{_number(missing, 'ID')} incomplete after validation")
     else:
-        lines = list(_table(datasets, totals, partial))
+        lines = list(_table(datasets, partial, reports=not batch))
 
     if eligible:
         activity = Counter()
@@ -264,19 +297,20 @@ def format_summary(datasets, *, verbose=False):
             activity_line += (f", {copies}, "
                               f"{_number(activity['encoder_failures'], 'encoder failure')}")
         lines.append(activity_line)
-    for dataset in datasets:
-        if dataset.outputs is not None:
-            prefix = f"[{dataset.name}] " if len(datasets) > 1 else ""
-            lines.append(prefix + frame_summary(dataset.outputs))
+    if len(datasets) == 1 and not batch and datasets[0].outputs is not None:
+        lines[0] += " | " + source_summary(datasets[0])
+        lines.append(frame_summary(datasets[0].outputs))
     if partial:
         lines.append("Partial counts only. Check storage and QC before using results.")
     elif verbose:
         for dataset in datasets:
+            if batch:
+                lines.append(f"[{dataset.name}]")
             lines.extend(dataset.diagnostics)
     else:
         notes = " ".join(_highlights(datasets, eligible))
         if notes:
             lines.append(notes)
-    if not verbose and (hint := review_hint(datasets)):
+    if not verbose and not batch and (hint := review_hint(datasets)):
         lines.append(hint)
     return "\n".join(lines)

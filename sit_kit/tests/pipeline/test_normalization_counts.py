@@ -4,7 +4,9 @@ from dataclasses import replace
 from statistics import median
 from unittest import TestCase
 
-from sit_kit.pipeline.normalization_counts import compare_outputs, output_totals
+from sit_kit.pipeline.normalization_counts import (
+    SourceTotals, check_source, compare_outputs, output_totals, source_totals,
+)
 from sit_kit.pipeline.normalization_qc import ClipResult
 
 
@@ -102,3 +104,80 @@ class OutputCountTests(TestCase):
         self.assertEqual(output_totals(groups).compared, 4)
         self.assertEqual(output_totals(groups).unassessed, 4)
         self.assertEqual(output_totals([]).validated, 0)
+
+
+class SourceFrameTests(TestCase):
+    def setUp(self):
+        self.row = output("007", source_frames=160, source_frames_origin="nb_read_frames",
+                          source_fps=30, source_fps_origin="avg_frame_rate",
+                          output_duration_s=500, output_duration_origin="format")
+
+    def check(self, **changes):
+        group, = compare_outputs([replace(self.row, **changes)])
+        return check_source(group.checks[0])
+
+    def test_sparse_original_at_peer_median_and_long_output_at_ordinary_ratio(self):
+        long = replace(self.row, id="LONG", source_frames=750, output_frames=900)
+        peers = [replace(self.row, id=str(i), source_frames=500) for i in range(3)]
+        group, = compare_outputs([self.row, long, *peers])
+        target, other, *_ = [check_source(c) for c in group.checks]
+        self.assertEqual((target.output.median, target.output.direction), (600, ""))
+        self.assertEqual((target.ratio, target.sparse), (8, True))
+        self.assertEqual((other.ratio, other.sparse, other.output.direction), (25, False, "High"))
+
+    def test_strict_boundary_uses_paired_counts_and_actual_fps_without_rounding(self):
+        for raw in (299, 300, 301):
+            c = self.check(source_frames=raw)
+            self.assertEqual(c.sparse, raw == 299)
+            self.assertEqual(c.output.reason, "insufficient peers")
+        for rate, raw, count in ((24, 375, 600), (29.97, 1000, 1998), (30, 50000, 100000)):
+            with self.subTest(rate=rate):
+                c = self.check(output_fps=rate, source_frames=raw, output_frames=count)
+                self.assertEqual(c.ratio, 15)
+                self.assertFalse(c.sparse)
+                below = self.check(output_fps=rate, source_frames=raw-1, output_frames=count)
+                self.assertTrue(below.sparse)
+        self.assertEqual(f"{below.ratio:.2f}", "15.00")
+
+    def test_unknown_rate_duration_overrides_and_cache_do_not_replace_measured_counts(self):
+        for changes in (
+            dict(route="copy", warnings=["missing_source_duration"]),
+            dict(route="cached", warnings=["historical_override_unknown"]),
+            dict(route="encode", override_applied=True, assumed_fps=30,
+                 warnings=["override_applied", "missing_source_duration"]),
+        ):
+            c = self.check(source_fps=None, source_fps_origin="unknown", **changes)
+            self.assertTrue(c.sparse)
+            self.assertEqual(c.ratio, 8)
+
+    def test_unreliable_measurements_never_use_a_fallback(self):
+        for changes in (
+            dict(id=""), dict(source_frames=0), dict(source_frames=None),
+            dict(source_frames_origin="nb_frames"), dict(source_frames_origin=""),
+            dict(output_frames=None, output_probe_frames=600), dict(output_frames_origin=""),
+            dict(output_probe_frames=599), dict(output_fps=0), dict(output_fps=None),
+            dict(output_fps=float("nan")), dict(output_fps=float("inf")),
+            dict(output_fps_origin=""), dict(warnings=["uncertain_output_frames"]),
+            dict(warnings=["output_frame_count_mismatch"]),
+            dict(warnings=["invalid_nb_read_frames"]),
+        ):
+            with self.subTest(changes=changes):
+                c = self.check(**changes)
+                self.assertTrue(c.reason)
+                self.assertFalse(c.sparse)
+                self.assertIsNone(c.ratio)
+        for code in ("source_probe_warning", "output_probe_warning", "decode_warning"):
+            self.assertEqual(self.check(warnings=[code]).reason, code)
+            self.assertEqual(self.check(historical_warnings=[code]).reason, code)
+
+    def test_repeated_distinct_keys_and_duplicate_rows_reconcile_with_validation(self):
+        duplicate = replace(self.row, clip="3")
+        rows = [self.row, replace(self.row, clip="1"), duplicate, duplicate,
+                replace(self.row, id="008"), replace(self.row, id="009", source_frames=400),
+                replace(self.row, id="010", outcome="excluded_low_fps")]
+        groups = compare_outputs(rows)
+        checks = [check_source(c) for group in groups for c in group.checks]
+        totals = source_totals(checks)
+        self.assertEqual(totals, SourceTotals(4, 2, 3, 2, 1))
+        self.assertEqual(totals.assessed + totals.unassessed, output_totals(groups).validated)
+        self.assertEqual(sum("duplicate key" in c.reason for c in checks), 2)

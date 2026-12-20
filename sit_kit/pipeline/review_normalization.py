@@ -1,9 +1,10 @@
-"""Inspect a completed schema-v2 QC pair without starting a normalization run."""
+"""Inspect completed schema-v2 QC pairs without starting a normalization run."""
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import redirect_stderr, redirect_stdout
 import csv
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import groupby
 import json
 import math
@@ -14,13 +15,15 @@ from statistics import mean, median
 import sys
 
 from .normalization_console import (
-    FAILURE_REASONS, WARNING_MEANINGS, format_summary, frame_summary, summarize,
+    FAILURE_REASONS, WARNING_MEANINGS, dataset_label, format_summary, frame_summary, summarize,
 )
 from .normalization_counts import (
     DURATION_ORIGINS, FRAME_ORIGINS, OUTPUT_MIN_PEERS, OUTPUT_RATE_ORIGINS, OUTPUT_THRESHOLD_PCT,
     RATE_ORIGINS, RAW_MIN_PEERS, compare_outputs, output_totals, reference_groups,
 )
+from .normalization_private import export_review, review_available
 from .normalization_qc import _COLUMNS, OUTCOMES, PROFILE, ClipResult, compare
+from .normalization_review import Review, coverage, render_private
 
 
 _REASONS = {
@@ -423,7 +426,29 @@ def _output_details(rows, show_ids, verbose):
            "Verify original task events, recording order and timestamps before any correction.")
 
 
-def _review(directory, show_ids, verbose=False, output_qc=False):
+_INVALID = (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, csv.Error)
+
+
+@dataclass(eq=False)
+class _Pair:
+    directory: Path
+    before: tuple
+    raw: bytes
+    summary: dict
+    rows: list
+
+    def stable(self):
+        # The JSON marker is published last. Check both identities after rendering.
+        marker = self.directory / "normalization_summary.json"
+        report = self.directory / "normalization_report.csv"
+        try:
+            return (marker.read_bytes() == self.raw
+                    and self.before == (_snapshot(marker), _snapshot(report)))
+        except _INVALID:
+            return False
+
+
+def _read_pair(directory):
     marker = directory / "normalization_summary.json"
     report = directory / "normalization_report.csv"
     before = _snapshot(marker), _snapshot(report)
@@ -437,42 +462,178 @@ def _review(directory, show_ids, verbose=False, output_qc=False):
         rows = [_record(dict(zip(header, values, strict=True)), summary) for values in reader]
     _check_totals(summary, rows)
     _check_evidence(rows)
+    return _Pair(directory, before, raw, summary, rows)
+
+
+def _review(directory, show_ids, verbose=False, output_qc=False):
+    pair = _read_pair(directory)
+    rows = pair.rows
     if output_qc:
         sections = ["\n".join(_output_details(rows, show_ids, verbose))]
     else:
         sections = ["\n".join(_details(rows))] if show_ids else []
         if not show_ids or verbose:
-            sections.append(format_summary([summarize(summary, rows)], verbose=verbose))
-    # The JSON marker is published last. Check both file identities again before disclosure.
-    _require(marker.read_bytes() == raw and before == (_snapshot(marker), _snapshot(report)))
+            summary = summarize(pair.summary, rows,
+                                has_report=review_available(directory, pair.summary))
+            sections.append(format_summary([summary], verbose=verbose))
+    _require(pair.stable())
     return "\n\n".join(sections)
 
 
-def main(argv=None):
+def _load_registry():
+    from sit_kit.data.datasets import initialize_active_datasets
+
+    return initialize_active_datasets()
+
+
+def _active_pairs(registry):
+    """Reject every member of an ambiguous selection, including aliases of one QC area."""
+    candidates, unavailable, pairs = [], [], {}
+    names = Counter()
+    for cfg in registry.values():
+        label = "[dataset]"
+        try:
+            label = dataset_label(cfg.name)
+            names[cfg.name] += 1
+            directory = cfg.processed / "qc"
+            info = directory.stat()
+            candidates.append((cfg, directory, (info.st_dev, info.st_ino)))
+        except (*_INVALID, AttributeError):
+            unavailable.append(label)
+    paths = Counter(identity for _, _, identity in candidates)
+    for cfg, directory, identity in candidates:
+        try:
+            _require(names[cfg.name] == paths[identity] == 1)
+            pair = _read_pair(directory)
+            _require(pair.summary["dataset"] == cfg.name
+                     and pair.summary["sit_version"] == cfg.sit_version.name)
+            pairs[pair] = Review(pair.summary, pair.rows)
+        except (*_INVALID, AttributeError):
+            unavailable.append(dataset_label(cfg.name))
+    runs = Counter(p.summary["run_id"] for p in pairs)
+    for pair in list(pairs):
+        if runs[pair.summary["run_id"]] > 1:
+            unavailable.append(dataset_label(pair.summary["dataset"]))
+            del pairs[pair]
+    return pairs, unavailable
+
+
+class _Changed(ValueError):
+    """Drop unstable pairs and render again before disclosing anything."""
+
+
+def _source_review(args, registry):
+    if args.all_active:
+        if registry is None:
+            try:
+                # The external configuration factory may include private paths in errors.
+                with redirect_stdout(None), redirect_stderr(None):
+                    registry = _load_registry()
+            except Exception:
+                print("Active configurations unavailable. Check the registry privately.",
+                      file=sys.stderr)
+                return 2
+        if not registry:
+            print("No active datasets selected (0/0 verified).")
+            return 1
+        pairs, unavailable = _active_pairs(registry)
+    else:
+        pair = _read_pair(Path(args.qc_dir[0]))
+        pairs, unavailable = {pair: Review(pair.summary, pair.rows)}, []
+    selected = len(pairs) + len(unavailable)
+
+    def verify():
+        changed = [pair for pair in pairs if not pair.stable()]
+        if changed:
+            raise _Changed(changed)
+
+    while True:
+        reviews = list(pairs.values())
+        lines = []
+        if args.all_active:
+            lines.append(coverage(len(pairs), selected) + " | Counts cover verified datasets only.")
+            lines.extend(f"{label} unavailable" for label in unavailable)
+        if not pairs:
+            print("\n".join(lines))
+            return 1
+        if args.show_ids or args.private_report_dir:
+            private = render_private(reviews, selected=selected if args.all_active else None)
+        if args.show_ids:
+            lines = [private, *(f"{label} unavailable" for label in unavailable)]
+        else:
+            summaries = [
+                summarize(r.summary, r.rows, review=r, has_report=(
+                    not args.all_active and review_available(p.directory, r.summary)))
+                for p, r in pairs.items()
+            ]
+            lines.append(format_summary(summaries, batch=args.all_active, verbose=args.verbose))
+        try:
+            verify()
+            if args.private_report_dir:
+                try:
+                    export_review(Path(args.private_report_dir[0]), private, verify=verify)
+                except _Changed:
+                    raise
+                except Exception:
+                    print("Private export failed. Check the existing authorized directory "
+                          "outside Git and its permissions.", file=sys.stderr)
+                    return 2
+                lines.append("Private review saved in a new review subdirectory.")
+        except _Changed as error:
+            if not args.all_active:
+                raise
+            for pair in error.args[0]:
+                del pairs[pair]
+                unavailable.append(dataset_label(pair.summary["dataset"]))
+            continue
+        print("\n".join(lines))
+        return 1 if unavailable else 0
+
+
+def main(argv=None, *, registry=None):
     parser = _Parser(prog="python -B -m sit_kit.pipeline.review_normalization",
                      description=__doc__, allow_abbrev=False)
-    parser.add_argument("--qc-dir", action="append", required=True, metavar="DIR",
-                        help="One dataset's processed/qc/ directory")
-    parser.add_argument("--output-qc", action="store_true",
-                        help="Inspect normalized frame counts by clip and output FPS.")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--qc-dir", action="append", metavar="DIR",
+                           help="One dataset's processed/qc/ directory")
+    selection.add_argument("--all-active", action="count",
+                           help="Review all active configurations. Requires --source-qc.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--output-qc", action="store_true",
+                      help="Inspect normalized frame counts by clip and output FPS.")
+    mode.add_argument("--source-qc", action="store_true",
+                      help="Check source frames per output second and existing QC outcomes.")
     parser.add_argument("--verbose", action="store_true",
                         help="Include diagnostics. With --output-qc --show-ids, list all outputs.")
-    parser.add_argument("--show-ids", action="store_true",
-                        help="Show held keys or output details in an authorized private terminal. "
-                             "Terminals may be recorded.")
+    private = parser.add_mutually_exclusive_group()
+    private.add_argument("--show-ids", action="store_true",
+                         help="Show details in an authorized private terminal. "
+                              "Terminals may be recorded.")
+    private.add_argument("--private-report-dir", action="append", metavar="DIR",
+                         help="With --source-qc, export to a new private subdirectory under "
+                              "an existing authorized directory outside Git.")
     try:
         args = parser.parse_args(argv)
-        _require(len(args.qc_dir) == 1 and args.qc_dir[0].strip())
+        if args.all_active:
+            _require(args.all_active == 1 and args.source_qc)
+        else:
+            _require(len(args.qc_dir) == 1 and args.qc_dir[0].strip())
+        if args.private_report_dir:
+            _require(args.source_qc and len(args.private_report_dir) == 1
+                     and args.private_report_dir[0].strip())
     except ValueError:
-        print("Specify one --qc-dir DIR. See --help for review modes.", file=sys.stderr)
+        print("Select one --qc-dir DIR or --all-active with --source-qc. "
+              "See --help for compatible modes.", file=sys.stderr)
         return 2
     if args.show_ids and not getattr(sys.stdout, "isatty", lambda: False)():
         print("ID output needs a private interactive terminal. Remove redirection or --show-ids.",
               file=sys.stderr)
         return 2
     try:
+        if args.source_qc:
+            return _source_review(args, registry)
         print(_review(Path(args.qc_dir[0]), args.show_ids, args.verbose, args.output_qc))
-    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError, csv.Error):
+    except (*_INVALID, ImportError, AttributeError):
         print("Cannot verify QC. Check storage and select a stable, completed schema-v2 "
               "summary and full report from the same run.", file=sys.stderr)
         return 2

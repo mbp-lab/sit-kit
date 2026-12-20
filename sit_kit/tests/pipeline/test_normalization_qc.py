@@ -1036,12 +1036,15 @@ def test_totals_count_dataset_id_pairs(tmp_path, monkeypatch, capsys):
     assert len(normalize_datasets(registry=registry)) == 2
     out = capsys.readouterr().out
     total = next(line for line in out.splitlines() if line.strip().startswith("Total"))
-    # Files, eligible, validated, held, held IDs, low, failed, incomplete IDs and warned.
-    assert total.split() == ["Total", "12", "12", "6", "2", "2", "2", "2", "6", "2"]
+    # Existing outcomes, then sparse clips/IDs, unassessed sources, low/high/unassessed outputs.
+    assert total.split() == ["Total", "12", "12", "6", "2", "2", "2", "2", "6", "2",
+                             "0", "0", "0", "0", "0", "6"]
     assert out.count("Total") == out.count("--qc-dir") == 1
     for key in registry:
-        assert sum(line.strip().startswith(key + " ") for line in out.splitlines()) == 1
-        assert f"[{key}] Normalized frames | 0/3 compared, 3 unassessed" in out
+        row, = [line for line in out.splitlines() if line.strip().startswith(key + " ")]
+        assert row.split()[-7:] == ["0", "0", "0", "0", "0", "3", "yes"]
+        assert (registry[key].processed / "qc/normalization_review.txt").is_file()
+    assert "Sparse" in out and "Src?" in out and "Out?" in out
     assert "dataset-ID pairs" in out and "restricted diagnostics" not in out
 
 
@@ -1080,6 +1083,8 @@ def test_progress_does_not_claim_report_publication(tmp_path, monkeypatch, capsy
     with TestCase().assertRaises(OSError):
         normalize_datasets(registry={previous.name: previous, cfg.name: cfg})
     console = capsys.readouterr()
-    assert console.out.count("Normalized frames") == 1
-    assert "[EARLIER] Normalized frames | 0/1 compared" in console.out
+    earlier, = [line for line in console.out.splitlines() if line.strip().startswith("EARLIER ")]
+    stopped, = [line for line in console.out.splitlines() if line.strip().startswith("DEMO ")]
+    assert earlier.split()[-7:] == ["0", "0", "0", "0", "0", "1", "yes"]
+    assert stopped.split()[-7:] == ["?"] * 6 + ["-"]
     assert "interrupted" in console.out and "private diagnostic" not in console.out + console.err

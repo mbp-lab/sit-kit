@@ -139,6 +139,8 @@ body[data-md-color-scheme="slate"][data-md-color-primary] {
 }
 .language-bash pre code span { color: inherit }
 .language-bash code > span[id]::before { content: "$"; margin-right: .7em; color: #7de1ca }
+/* The extraction guide uses one continued shell command per Copy button. */
+.md-typeset:has(#write-features) .language-bash code > span[id] + span[id]::before { content: none }
 .md-typeset .md-code__button { color: var(--muted); min-width: 24px; min-height: 24px }
 .md-typeset .language-bash .md-code__button { color: #d4e5e3 }
 .md-typeset .language-bash .md-code__button:is(:hover,:focus-visible) { color: #7de1ca; outline-color: #7de1ca }
@@ -167,6 +169,9 @@ body[data-md-color-scheme="slate"][data-md-color-primary] {
   .md-typeset { font-size: .81rem }
   .md-typeset li code { font-size: .8em; padding-inline: .2em }
   .md-typeset pre > code { font-size: .78em }
+  .md-typeset:has(#write-features) .language-bash pre > code {
+    white-space: pre-wrap; overflow-wrap: anywhere; padding-inline: .5rem 1.8rem;
+  }
   .routes p { flex-direction: column; align-items: flex-start }
   .md-typeset .workflow { flex-direction: column; gap: 1.3rem; padding: 1rem .2rem; font-size: .59rem }
   .workflow ul { width: 100% }

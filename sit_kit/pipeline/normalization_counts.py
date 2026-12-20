@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from fractions import Fraction
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,8 @@ DURATION_ORIGINS = ("stream", "format")
 OUTPUT_MIN_PEERS = 3
 OUTPUT_THRESHOLD_PCT = 5
 RAW_MIN_PEERS = 2
+SOURCE_MIN_PER_SECOND = 15
+INSUFFICIENT_PEERS = "insufficient peers"
 
 
 def _reference_allowed(row):
@@ -88,7 +91,7 @@ def _check_output(row, group, issue, included):
     counts = group.references
     n = len(counts) - int(included)
     if n < OUTPUT_MIN_PEERS:
-        return OutputCheck(row, n if group.fps else None, reason=issue or "insufficient peers")
+        return OutputCheck(row, n if group.fps else None, reason=issue or INSUFFICIENT_PEERS)
 
     # Skip one occurrence of the target in the sorted distribution. Ties are interchangeable.
     skip = bisect_left(counts, row.output_frames) if included else n
@@ -132,6 +135,66 @@ def compare_outputs(rows):
     for row, group, issue, included in targets:
         group.checks.append(_check_output(row, group, issue, included))
     return sorted(groups.values(), key=lambda g: (g.clip, g.fps or 0))
+
+
+@dataclass(frozen=True)
+class SourceCheck:
+    """Keep the independent length verdict alongside this same clip's timing evidence."""
+
+    output: OutputCheck
+    ratio: Fraction | None = None
+    reason: str = ""
+
+    @property
+    def sparse(self):
+        return self.ratio is not None and self.ratio < SOURCE_MIN_PER_SECOND
+
+
+def check_source(output):
+    row = output.row
+    if not all(isinstance(k, str) and k.strip()
+               for k in (row.dataset, row.sit_version, row.id, row.clip)):
+        return SourceCheck(output, reason="missing clip identity")
+    # The output check already validates uniqueness, decoded evidence and output rate.
+    # Having too few other people is irrelevant for a within-clip comparison.
+    if output.reason and output.reason != INSUFFICIENT_PEERS:
+        return SourceCheck(output, reason=f"output: {output.reason}")
+    if isinstance(row.output_fps, bool):
+        return SourceCheck(output, reason="invalid output FPS")
+    warnings = set(row.warnings) | set(row.historical_warnings)
+    for code in ("source_probe_warning", "output_probe_warning", "decode_warning"):
+        if code in warnings:
+            return SourceCheck(output, reason=code)
+    if (type(row.source_frames) is not int or row.source_frames <= 0
+            or "missing_source_frames" in warnings):
+        return SourceCheck(output, reason="missing decoded source count")
+    if row.source_frames_origin != "nb_read_frames" or "invalid_nb_read_frames" in warnings:
+        return SourceCheck(output, reason="unreliable source count origin")
+    # Use the decimal FPS recorded in v2. Avoid rounding either the ratio or a duration
+    # before the strict comparison, including for non-integral rates such as 29.97.
+    ratio = Fraction(str(row.output_fps)) * row.source_frames / row.output_frames
+    return SourceCheck(output, ratio)
+
+
+@dataclass(frozen=True)
+class SourceTotals:
+    assessed: int
+    unassessed: int
+    sparse: int
+    ids: int
+    repeated: int
+
+
+def source_totals(checks):
+    flagged = defaultdict(set)
+    assessed = 0
+    for check in checks:
+        assessed += check.ratio is not None
+        if check.sparse:
+            row = check.output.row
+            flagged[row.dataset, row.sit_version, row.id].add(row.clip)
+    return SourceTotals(assessed, len(checks) - assessed, sum(map(len, flagged.values())),
+                        len(flagged), sum(len(clips) > 1 for clips in flagged.values()))
 
 
 @dataclass(frozen=True)

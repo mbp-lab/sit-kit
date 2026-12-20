@@ -1,6 +1,6 @@
 ---
 icon: lucide/house
-description: Run a two-clip example, see which recordings enter the index and investigate skipped clips.
+description: Run a two-clip example, review normalization and check which clips and speaking turns produced features.
 ---
 
 # SIT-KIT documentation
@@ -34,6 +34,8 @@ Prepare Simulated Interaction Task (SIT) recordings for analysis. Check which el
 </figure>
 
 Only validated clips enter the index. A clip with a warning can appear in **both** the index and the review report. If a clip is missing from the full report, check [discovery and eligibility](normalization.md#stages).
+
+[Check clips and audio before extraction](extraction.md). After running OpenFace and openSMILE, [review which clips and speaking turns produced features](extraction.md#extraction-review).
 
 ## Try two synthetic clips { #synthetic-clips }
 

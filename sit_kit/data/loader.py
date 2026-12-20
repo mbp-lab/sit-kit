@@ -8,6 +8,7 @@ from typing import Callable, List, Pattern
 
 from mbp.preprocessing.loader import Loader
 
+from sit_kit.clip_identity import clip_key
 from sit_kit.data.types import SITVersion, SIT_PARTS, Part
 from sit_kit.utils.logging import CtxAdapter
 
@@ -95,14 +96,14 @@ class DatasetLoader:
     def _parse_file_records(self) -> pd.DataFrame:
         rows = []
         for f in self.files:
-            m = self.cfg.id_pattern.match(f.stem)
-            if not m:
+            key = clip_key(self.cfg.id_pattern, f.stem)
+            if key is None:
                 if self._log: self._log.warning(
                     f"could not parse id/clip from '{f.name}', skip")
                 continue
             rows.append({
-                'id':   m.group('id').strip(),
-                'clip': m.group('clip'),
+                'id':   key[0],
+                'clip': key[1],
                 'path': f
             })
         return pd.DataFrame(rows, columns=["id", "clip", "path"])

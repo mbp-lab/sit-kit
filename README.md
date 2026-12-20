@@ -1,4 +1,5 @@
 # SIT-KIT
+[Read the SIT-KIT documentation](https://mbp-lab.github.io/sit-kit/)
 
 Prepare SIT recordings for analysis with the [SIT-KIT handbook in Markdown](docs/index.md).
 Start with the [synthetic example](examples/normalize_dataset.py) and its

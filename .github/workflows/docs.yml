@@ -41,7 +41,7 @@ jobs:
           work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
           project, public = work / "project", work / "public"
           site = project / "site"
-          pages = ("", "getting-started/", "normalization/")
+          pages = ("", "getting-started/", "normalization/", "extraction/")
           example = "assets/normalize_dataset.py"
 
           def copy(source, dest):
@@ -53,7 +53,8 @@ jobs:
               shutil.copyfile(source, dest)
 
           for name in ("zensical.toml", "docs/index.md", "docs/getting-started.md",
-                       "docs/normalization.md", "docs/assets/mark.svg", "docs/assets/handbook.css"):
+                       "docs/normalization.md", "docs/extraction.md",
+                       "docs/assets/mark.svg", "docs/assets/handbook.css"):
               copy(Path(name), project / name)
           copy(Path("examples/normalize_dataset.py"), project / "docs" / example)
           subprocess.run(["zensical", "build", "--clean", "--strict"], cwd=project, check=True)
@@ -109,6 +110,9 @@ jobs:
           if not any(i["location"] == "normalization/#private-review" and
                      "--output-qc" in i["text"] for i in items):
               raise SystemExit("Missing normalization review in search")
+          if not any(i["location"] == "extraction/#audio-streams" and
+                     "--check-audio" in i["text"] for i in items):
+              raise SystemExit("Missing extraction audio check in search")
           links.extend(urljoin(base, item["location"]) for item in items)
           for link in links:
               url, fragment = urldefrag(link)

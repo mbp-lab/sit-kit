@@ -35,7 +35,32 @@ index = normalize_dataset(cfg, keep_unlabeled=True)
 
 The function returns the index path or `None` if no clips are eligible. It accepts optional `logger` and `out_name` arguments. The paths below assume their defaults.
 
-At INFO or DEBUG, the single-dataset functions print a normalized frame-count check after the reports are finalized. Batch runs include it in the final summary. For a completed run, [inspect the existing reports](#private-review) without running normalization again.
+At INFO or DEBUG, the single-dataset functions print two frame checks after the reports are finalized. A batch shows one row per dataset. You can [review saved runs](#private-review) without normalizing again.
+
+## What needs attention? { #attention }
+
+1. **Check coverage.** Use only completed runs. In a saved batch, `PARTIAL` means the counts cover the verified datasets only. Investigate each unavailable dataset before drawing conclusions. A verified empty dataset had no eligible clips.
+2. **Check sparse originals first.** `Sparse` counts validated clips below 15 [source frames per output second](#source-frames). The adjacent ID count tells you how many people are affected in that dataset. Review people flagged on several clip keys first. Check `Src?` for missing or unreliable evidence.
+3. **Check output length independently.** `Low` and `High` compare normalized counts with a [peer median](#normalized-outputs). `Out?` includes clips with too few peers. A normal output length can hide sparse originals.
+4. **Open the private report** in the dataset’s `processed/qc/` directory. Match the run ID with the completed JSON summary. Look separately at held clips, prior low-FPS exclusions and technical failures. A clip flagged only by a frame check can be absent from `manual_review.csv`.
+
+**Fictional private report excerpt** with two sparse clips for the same person
+
+```text
+Review timing       2 validated clips below 15 source frames per output second, 1 ID (1 on multiple clips)
+Missing evidence    0 unassessed + 2 assessed = 2 validated
+Output length       0 low, 0 high, 2 unassessed
+Other decisions     1 held, 0 low-FPS exclusions, 0 failures, 1 newly incomplete ID
+
+Review these originals first
+ID "007"   clips "1", "3"
+  clip "1"   raw 160 (nb_read_frames) | output 600 at 30 FPS (avg_frame_rate) | source/output s 8.00 | reported 30 (avg_frame_rate) | cached
+  clip "3"   raw 180 (nb_read_frames) | output 600 at 30 FPS (avg_frame_rate) | source/output s 9.00 | reported 30 (avg_frame_rate) | encode
+```
+
+The reported 30 FPS and the paired counts tell different stories. Check original timestamps, task events and recording order before deciding which analyses can use those clips. **Neither frame check changes validation or the index.**
+
+Before running OpenFace or openSMILE, [check the extraction inputs](extraction.md). A validated clip can remain in the index even when another required clip for that participant is missing.
 
 ## Follow the stages { #stages }
 
@@ -86,6 +111,7 @@ processed/
 ├── qc/
 │   ├── normalization_summary.json
 │   ├── normalization_report.csv
+│   ├── normalization_review.txt
 │   └── manual_review.csv
 ├── logs/<name>.log
 └── ledger.sqlite
@@ -97,6 +123,7 @@ processed/
 | :--- | :--- |
 | Parquet index | Validated rows in loader order with `id`, `clip`, source `path`, `probe_json`, `norm_path` and `ok=True`. |
 | `normalization_report.csv` | One row per eligible clip, including skipped and failed recordings. |
+| `normalization_review.txt` | Private action list for this completed run, including cached and empty runs. A new run retires the previous generated view. Keep this file protected. |
 | `manual_review.csv` | All unvalidated rows plus validated rows with warnings. Same columns as the full report. |
 | `probes/` and `normalized/` | Source metadata and normalized media. Use the current index to select outputs. Older files can remain on disk. |
 | `logs/` and `ledger.sqlite` | Detailed tool diagnostics and cached task identities respectively. Registry runs can name the log file by registry key. Keep these, paths and study reports private. |
@@ -132,27 +159,49 @@ At INFO or DEBUG, follow the bar on interactive stderr. Batch jobs and terminals
 
 **Held IDs** need a timing decision. **IDs incomplete after validation** had every required key at eligibility and now lack at least one validated key for any reason. Warned validations still count as present. Each person counts once per dataset, regardless of earlier runs. Interruption leaves the incomplete count unknown.
 
-**Read the automatic check.** After a completed run, each validated clip appears once as compared or unassessed. This includes copies, encodes and cached outputs that validated, even if another clip for the same person was withheld. For example, a fictional run might show
+**Read the two automatic checks.** Each counts every validated clip once, including copies, encodes and cached outputs, even if another clip for the same person was withheld. For example, a fictional run might show
 
 ```text
+DEMO completed  |  27 files found, 27 eligible clips, 26 validated | Source frames/output s <15: 2 sparse (1 ID), 0 unassessed
 Normalized frames | 24/26 compared, 1 low, 1 high, 2 unassessed (±5% of peer median)
 ```
 
-The two flags are among the 24 comparisons. Unassessed means missing or unreliable evidence, a duplicate key or too few peers. A low frame count is separate from a low source FPS exclusion. These display rules help prioritize inspection of fixed-length clips. They have no established scientific cutoff and never change validation, warnings, overrides or index membership.
+All 26 have usable paired counts. Two are sparse. Separately, two of the 24 output comparisons flag a length difference. The sets can overlap. A low frame count is separate from a low source FPS exclusion. These review cues have no established scientific cutoff and never change validation, warnings, overrides or index membership.
 
-**Inspect a completed run without displaying IDs.** From the selected dataset’s `processed/qc/` directory, use an environment with SIT-KIT installed. These three aggregate commands read the existing schema-v2 summary and full report without processing media.
+**Inspect a completed run without displaying IDs.** From the selected dataset’s `processed/qc/` directory, use an environment with SIT-KIT installed. The checks use the schema-v2 JSON summary and full CSV, including pairs created before the text report was introduced. They require no media access.
 
 ```bash
 python -B -m sit_kit.pipeline.review_normalization --qc-dir .
 python -B -m sit_kit.pipeline.review_normalization --qc-dir . --verbose
 python -B -m sit_kit.pipeline.review_normalization --qc-dir . --output-qc
+python -B -m sit_kit.pipeline.review_normalization --qc-dir . --source-qc
 ```
 
 The default is a short aggregate. Add `--verbose` for warning counts by outcome, source FPS origins and review CSV coverage. A warning can accompany a validation. For example, a clip with an unusable average rate may still have usable reported FPS.
 
+**Review all active datasets without displaying IDs** from the configured research environment
+
+```bash
+python -B -m sit_kit.pipeline.review_normalization --all-active --source-qc
+```
+
+Only `--all-active` loads the active registry. It checks each configured dataset name and SIT version against its own latest pair. Runs can have different dates. Missing, duplicate, inconsistent, interrupted or changing inputs are unavailable. Partial coverage or no active configurations returns a nonzero status. These commands write nothing.
+
 !!! warning "Use an authorized private terminal before displaying IDs"
 
-    Terminals may be recorded. Use `--show-ids` only in an authorized private session. This mode refuses pipes and redirected output. Without this flag all views remain aggregate-only.
+    Terminals may be recorded. Use `--show-ids` only in an authorized private session. This mode refuses pipes and redirected output. Use the separate export option below to save a private report.
+
+**Private timing and action list for one dataset**
+
+```bash
+python -B -m sit_kit.pipeline.review_normalization --qc-dir . --source-qc --show-ids
+```
+
+**Private timing and action list for all active datasets**
+
+```bash
+python -B -m sit_kit.pipeline.review_normalization --all-active --source-qc --show-ids
+```
 
 **Private review of flagged and unassessed normalized outputs**
 
@@ -166,6 +215,38 @@ python -B -m sit_kit.pipeline.review_normalization --qc-dir . --output-qc --show
 python -B -m sit_kit.pipeline.review_normalization --qc-dir . --show-ids
 ```
 
+#### Save a private report { #private-export }
+
+Choose an **existing private directory outside Git** authorized for every included dataset. Replace the example path. Never redirect terminal output to save identifiers.
+
+**Combined export for all active datasets**
+
+```bash
+python -B -m sit_kit.pipeline.review_normalization --all-active --source-qc --private-report-dir /approved/private/directory
+```
+
+**Regenerate one private view** from a saved pair if automatic publication failed
+
+```bash
+python -B -m sit_kit.pipeline.review_normalization --qc-dir . --source-qc --private-report-dir /approved/private/directory
+```
+
+Each export creates a new `review-…/` directory (0700) containing `review.txt` (0600). The combined report lists coverage and sparse IDs before the individual runs. It includes only verified results and marks partial coverage. Nothing is exported if none verify. Export leaves the original QC files untouched.
+
+To find the newest normalization export, sort the `review-…/` folders in your chosen directory by modification time, newest first. The names are random. Open `review.txt` privately and confirm the dataset and run ID for each result against its completed summary.
+
+#### Source frames per output second { #source-frames }
+
+For each validated clip, compute **decoded source frames × output FPS ÷ decoded output frames** using that clip’s own measurements. For example, 160 × 30 ÷ 600 = **8.00**. Compare the unrounded result strictly below 15. With the same output, 299 source frames flag, 300 and 301 do not.
+
+For an unchanged copy with equal frame counts, the ratio equals the output FPS and provides no independent check of the original timing. A value just below 15, such as 14.9995, still flags even when the report displays `15.00`.
+
+To find cached clips with a known low source rate, filter the `warnings` column in `manual_review.csv` for `cached_low_fps`. A validated clip can carry this warning without a sparse flag.
+
+Both counts must be positive and come from `nb_read_frames`. The output rate must be positive, finite and have a known origin. Duplicate keys, conflicting counts, uncertain decoding, probe diagnostics and decoder warnings can leave a clip unassessed. Missing source duration alone is acceptable. The calculation needs no peers, duration, nominal source rate or assumed override rate. The report shows the reported or estimated source rate and its origin separately, including unknown rates.
+
+Clip endpoints can put a result just below 15, and the output timeline itself can be wrong. The ratio cannot establish capture rate, unique frames, timing, clip identity or synchronization. Check originals privately before drawing conclusions.
+
 #### Normalized outputs
 
 `--output-qc` shows reference counts per clip and exact output FPS, keeping 29.97 and 30 FPS separate. Add `--show-ids` for flagged and unassessed outputs. Add `--verbose` to that private command to see every validated clip.
@@ -178,7 +259,7 @@ Interpolation can produce an ordinary output count from sparse original frames. 
 
 #### Originals held for timing review
 
-Use `--show-ids` without `--output-qc` for timing holds, failures and low-rate exclusions. Only holds have copyable `cfg.force_normalize` keys. The reader checks each string pair against the saved candidate. It never changes your configuration. [Review each override individually](#override).
+Use `--show-ids` without either QC mode for timing holds, failures and low-rate exclusions. Only holds have copyable `cfg.force_normalize` keys. The reader checks each string pair against the saved candidate. It never changes your configuration. [Review each override individually](#override).
 
 **Strict peers** must be warning-free and have positive source duration. The separate **original frame counts** allow missing duration as the only warning. They use unique validated clips from other people with reported or estimated source FPS, reliable raw counts and no timing assumption. Local P labels separate exact source FPS, resolution and counted (`nb_read_frames`) or declared (`nb_frames`) frames for the same clip. Unknown rate or size can leave multiple plausible profiles.
 
@@ -274,6 +355,7 @@ A new or changed source can require fresh probes and conversion. One missing his
 | Known low FPS | Confirm the original capture rate. Retain the exclusion if it is correct. |
 | FFmpeg failed | For `encode_error`, inspect the clip and local diagnostic. Missing encoders, missing filters, full disks or quotas can interrupt the run. Fix the environment and test the synthetic example first. |
 | Report missing or stale | Check the processed root, write permissions, summary state and run IDs. An interrupted run may leave `qc/normalization_partial.csv` with rows recorded before comparisons. |
+| Private text report unavailable | Ignore stale text. A text-only failure leaves the completed CSV and JSON intact. [Regenerate a private view](#private-export) from that verified pair. |
 | Unexpected processing | Check content changes, names, original mount, ledger and profile. A stale or mismatched artifact needs an identity check. Preserve the files and ledger. |
 | Participant missing | Check filename parsing, protocol keys, blacklist and label filtering. For `newly_incomplete`, compare each previously complete ID’s required clips with its validated rows. |
 

@@ -63,7 +63,11 @@ Open the paths printed by the script before repeating the run. The reports refre
 2. In `normalization_report.csv`, read the original frames per second (FPS) in `source_fps`. DEMO01 starts at 25 FPS and produces a validated 30 FPS video. Its `norm_path` is the only output in `index_normalized_DEMO.parquet`.
 3. Find DEMO02 in `manual_review.csv`. Its known 10 FPS rate falls below the conversion minimum. Expect `excluded_low_fps` on both passes. If any warnings appear, read the suggested `action` for each one.
 
-Expect `0/1 compared, 1 unassessed` on both runs. Only DEMO01 produces a validated output. The [normalized frame-count check](normalization.md#normalized-outputs) needs at least three other IDs with comparable outputs.
+Alongside those three printed report paths, look for the private `processed/qc/normalization_review.txt`. Match its run ID to the completed summary.
+
+Expect `0/1 compared, 1 unassessed` on both runs. Only DEMO01 produces a validated output. The [normalized frame-count check](normalization.md#normalized-outputs) needs at least three other IDs with comparable outputs. The [paired source check](normalization.md#source-frames) needs no peers because it compares DEMO01’s own source and output counts.
+
+The demo’s two-second tones cannot demonstrate SIT speech extraction. The first scheduled participant turn in `PC_ADULT` starts at 40 seconds.
 
 ## Compare both runs { #compare-runs }
 

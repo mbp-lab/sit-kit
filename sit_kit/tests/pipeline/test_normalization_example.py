@@ -155,6 +155,10 @@ class ExampleTests(TestCase):
             self.assertFalse((out.parent / "DEMO02_part_2.mkv").exists())
             summary = json.loads((qc / "normalization_summary.json").read_text())
             self.assertEqual(summary["state"], "completed")
+            private = (qc / "normalization_review.txt").read_text()
+            self.assertIn(summary["run_id"], private)
+            self.assertIn("DEMO02", private)
+            self.assertIn("below_minimum_fps", private)
             self.assertEqual(summary["activity"]["encoder_attempts"], 1 - hits)
             self.assertEqual(summary["activity"]["normalized_hits"], hits)
             self.assertEqual(summary["activity"]["probe_hits"], 2 * hits)
@@ -171,6 +175,21 @@ class ExampleTests(TestCase):
             self.assertEqual(review["DEMO02"]["reason"], "below_minimum_fps")
             self.assertEqual(review["DEMO02"]["override_candidate"], "")
             self.assertEqual("DEMO01" in review, bool(rows["DEMO01"]["warnings"]))
+            # Real writer -> projected Parquet read -> stream metadata on the demo tone.
+            # Keep the loader's default pattern and protocol without using a registry.
+            from sit_kit.data.loader import SITDatasetConfig
+            from sit_kit.data.types import SITVersion
+            from sit_kit.pipeline.extraction_inputs import assess
+
+            cfg = SITDatasetConfig(name="DEMO", path=root, raw=root / "raw",
+                                   corrected=processed / "corrected",
+                                   sit_version=SITVersion.PC_ADULT, label_fn=None)
+            checked = assess(cfg, check_audio=True)
+            indexed, = (c for c in checked.clips if c.indexed)
+            self.assertEqual(indexed.audio, "present")
+            self.assertEqual(indexed.outside, (2, 4, 6))
+            self.assertEqual(sum(len(c.turns) for c in checked.clips if not c.indexed), 3)
+            demo.check_workspace(root, base)
             sources = [root / "raw" / f"DEMO0{i}_part_2.mp4" for i in (1, 2)]
             media = [(p.read_bytes(), p.stat().st_mtime_ns) for p in [*sources, out]]
             if hits:

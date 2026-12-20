@@ -11,12 +11,14 @@ import pandas as pd
 from sit_kit.data.loader import DatasetLoader, SITDatasetConfig
 from sit_kit.pipeline.ledger import Ledger
 from sit_kit.pipeline.normalization_console import (
-    dataset_label, format_summary, frame_summary, review_hint, summarize,
+    dataset_label, format_summary, frame_summary, review_hint, source_summary, summarize,
 )
+from sit_kit.pipeline.normalization_private import publish_review, retire_review, review_available
 from sit_kit.pipeline.normalization_progress import ClipProgress
 from sit_kit.pipeline.normalization_qc import (
     ClipResult, RunReport, StorageUnavailable, atomic_destination,
 )
+from sit_kit.pipeline.normalization_review import Review, render_private
 from sit_kit.pipeline.steps_video import ProbeStep, NormalizeStep
 from sit_kit.utils.logging import setup_logger
 
@@ -161,6 +163,12 @@ def _process(cfg, df, report, append, logger, index, progress):
 
 def _run(cfg, keep_unlabeled, logger, index, report):
     try:
+        retire_review(report.directory, report.dataset, report.version)
+    except Exception:
+        # A foreign file or unsafe destination must not stop the actual normalization.
+        print(f"[{dataset_label(cfg.name)}] Could not retire private review. "
+              "Ignore any previous text report.", file=sys.stderr)
+    try:
         with report.recording() as append:
             logger.info("normalize start | dataset=%s | source=raw | only_labeled=%s",
                         cfg.name, not keep_unlabeled)
@@ -193,13 +201,31 @@ def _logger(cfg, key, level):
                         level=getattr(logging, level.upper(), logging.INFO), console=False)
 
 
+def _completed(report, publications=None):
+    # _run returns through the recording context only after the completed marker is published.
+    summary = report.summary("completed")
+    review = None
+    try:
+        review = Review(summary, report.records)
+        publish_review(report.directory, summary, render_private([review]))
+    except Exception:
+        missing = "Private review" if review else "Frame checks and private review"
+        print(f"[{dataset_label(report.dataset)}] Normalization completed. {missing} "
+              "unavailable. Regenerate from the saved pair with --qc-dir . --source-qc "
+              "--private-report-dir DIR in the QC directory.", file=sys.stderr)
+        return summarize(summary, report.records, review=review, checks_failed=review is None)
+    aggregate = summarize(summary, report.records, review=review, has_report=True)
+    if publications is not None:
+        publications.append((aggregate, report.directory, summary))
+    return aggregate
+
+
 def _run_single(cfg, keep_unlabeled, logger, index):
     report = RunReport(cfg)
     result = _run(cfg, keep_unlabeled, logger, index, report)
-    # _run returns through the recording context only after the completed marker is published.
-    summary = summarize(report.summary("completed"), report.records)
-    if logger.isEnabledFor(logging.INFO):
-        lines = [frame_summary(summary.outputs)]
+    summary = _completed(report)
+    if summary.outputs and logger.isEnabledFor(logging.INFO):
+        lines = [f"{frame_summary(summary.outputs)} | {source_summary(summary)}"]
         if hint := review_hint([summary]):
             lines.append(hint)
         print("\n".join(lines), file=sys.stderr)
@@ -257,17 +283,24 @@ def normalize_datasets(
     # Reject configuration errors before any dataset publishes artifacts.
     selected = [(key, _lookup(registry, key)) for key in dataset_keys]
     jobs = [(key, cfg, normalized_index_path(cfg, out_name)) for key, cfg in selected]
-    results, summaries = [], []
+    results, summaries, publications = [], [], []
+
+    def show_results():
+        # A later job can supersede an earlier report, even within the same batch.
+        for aggregate, directory, summary in publications:
+            aggregate.has_report = review_available(directory, summary)
+        print(format_summary(summaries))
+
     for key, cfg, index in jobs:
         report = RunReport(cfg)
         try:
             out = _run(cfg, keep_unlabeled, _logger(cfg, key, log_level), index, report)
         except BaseException:
-            partial = summarize(report.summary("interrupted"), report.records)
-            print(format_summary([*summaries, partial]))
+            summaries.append(summarize(report.summary("interrupted"), report.records))
+            show_results()
             raise
-        summaries.append(summarize(report.summary("completed"), report.records))
+        summaries.append(_completed(report, publications))
         if out is not None:
             results.append(out)
-    print(format_summary(summaries))
+    show_results()
     return results

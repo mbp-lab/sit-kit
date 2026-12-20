@@ -5,6 +5,7 @@ nav = [
   { "Overview" = "index.md" },
   { "Getting started" = "getting-started.md" },
   { "Normalization" = "normalization.md" },
+  { "Before feature extraction" = "extraction.md" },
 ]
 extra_css = ["assets/handbook.css"]
 
